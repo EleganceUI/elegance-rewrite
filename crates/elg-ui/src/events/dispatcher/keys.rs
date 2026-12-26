@@ -329,10 +329,8 @@ impl EventDispatcher {
 
     /// The scroll as the view sees it, where it was laid out.
     pub(super) fn local_scroll(&self, event: &ScrollEvent, target: &EventTarget) -> ScrollEvent {
-        let shift = self.tree.drawn_shift(target.id());
-
         ScrollEvent {
-            location: Point::new(event.location.x - shift.x, event.location.y - shift.y),
+            location: self.tree.map_to_local(target.id(), event.location),
             ..*event
         }
     }

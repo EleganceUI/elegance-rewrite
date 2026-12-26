@@ -92,11 +92,11 @@ fn with_fewer_effects_paths_are_not_multisampled() {
 #[test]
 fn a_path_takes_a_gradient_through_its_mask() {
     let Some(context) = context() else { return };
-    let gradient = ShapeStyle::Linear(LinearGradient {
-        stops: Stops::evenly(&[Color::BLACK, Color::WHITE]),
-        start: UnitPoint::LEADING,
-        end: UnitPoint::TRAILING,
-    });
+    let gradient = ShapeStyle::Linear(LinearGradient::new(
+        Stops::evenly(&[Color::BLACK, Color::WHITE]),
+        UnitPoint::LEADING,
+        UnitPoint::TRAILING,
+    ));
     let command = path(
         &[&square(0.0, 0.0, 100.0)],
         Rect::new(0.0, 0.0, 100.0, 100.0),

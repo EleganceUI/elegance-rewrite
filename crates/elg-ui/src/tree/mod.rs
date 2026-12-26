@@ -282,6 +282,14 @@ pub trait ElementKind: Any {
         Point::default()
     }
 
+    /// Maps `point` from this element's parent coordinates into the coordinates its children are
+    /// laid out and hit-tested in, or `None` when the inverse mapping is singular.
+    fn map_hit_point(&self, _frame: elg_geometry::Rect, point: Point) -> Option<Point> {
+        let offset = self.content_offset();
+
+        Some(Point::new(point.x - offset.x, point.y - offset.y))
+    }
+
     /// Whether `content_offset` is how far the user scrolled what is inside the element.
     fn scrolls_content(&self) -> bool {
         false
@@ -1328,6 +1336,35 @@ impl TreeRef {
         }
 
         shift
+    }
+
+    /// Maps `point` in window coordinates into the coordinate space `id` was laid out in, applying
+    /// ancestor offsets and any opt-in inverse layer transforms from outermost to innermost.
+    pub fn map_to_local(&self, id: ElementId, mut point: Point) -> Point {
+        let tree = self.borrow();
+        let mut ancestors = Vec::new();
+        let mut above = tree.get(id).and_then(|content| content.parent);
+
+        while let Some(parent) = above {
+            ancestors.push(parent);
+            above = tree.get(parent).and_then(|content| content.parent);
+        }
+
+        for ancestor in ancestors.into_iter().rev() {
+            let Some(content) = tree.get(ancestor) else {
+                continue;
+            };
+
+            if let Some(kind) = &content.kind {
+                let frame = content.layout.shown.current();
+
+                if let Some(mapped) = kind.map_hit_point(frame, point) {
+                    point = mapped;
+                }
+            }
+        }
+
+        point
     }
 
     /// How far what is inside the element is drawn from where it was laid out, by the element alone.

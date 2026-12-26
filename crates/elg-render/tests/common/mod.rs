@@ -191,6 +191,8 @@ pub fn text(
         color,
         glyphs: Vec::new(),
         bounds: elg_geometry::Rect::default(),
+        shadow: None,
+        stroke: None,
     }))
 }
 

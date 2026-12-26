@@ -28,6 +28,21 @@ impl EnvironmentKey for FewerEffectsKey {
     }
 }
 
+/// Whether transformed views (`rotation_effect`, `scale_effect`, `skew_effect`,
+/// `transform_effect`) invert their layer transform during hit testing and pointer delivery.
+/// False by default so existing layout-space hit semantics remain unchanged.
+pub struct HitTestTransformedKey;
+
+impl EnvironmentKey for HitTestTransformedKey {
+    type Value = bool;
+
+    const NAME: &'static str = "elg.hit_test_transformed";
+
+    fn default_value(_: &EnvironmentValues) -> bool {
+        false
+    }
+}
+
 /// What one effect modifier asks for. Each modifier is an element of its own, so chained ones
 /// apply one after the other.
 #[derive(Default)]
@@ -40,8 +55,8 @@ pub struct Effects {
     pub offset: Option<(Prop<f32>, Prop<f32>)>,
     pub z_index: Option<Prop<f32>>,
     pub opacity: Option<Prop<f32>>,
-    pub shadow: Option<Shadow>,
-    pub inner_shadow: Option<Shadow>,
+    pub shadow: Option<Prop<Shadow>>,
+    pub inner_shadow: Option<Prop<Shadow>>,
     /// The radius in points, and whether the content fills its bounds, so that blurred edges stay sharp.
     pub blur: Option<(Prop<f32>, bool)>,
     pub color_filter: Option<ColorFilter>,
@@ -53,6 +68,9 @@ pub struct Effects {
     pub transform: Option<Prop<Transform2D>>,
     /// What rotation, scale, skew, and transform turn about.
     pub anchor: UnitPoint,
+    /// Per-effect override for transform-aware hit testing; `None` inherits
+    /// [`HitTestTransformedKey`].
+    pub hit_test_transformed: Option<bool>,
 }
 
 /// A colour adjustment of what a view draws, on straight sRGB values as CSS filter functions are.
@@ -129,6 +147,8 @@ impl BlurOptions {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AnchorOptions {
     pub anchor: UnitPoint,
+    /// Overrides [`HitTestTransformedKey`] for this transform when `Some`.
+    pub hit_test_transformed: Option<bool>,
 }
 
 #[crate::dot_helpers]
@@ -138,15 +158,23 @@ impl AnchorOptions {
 
         self
     }
+
+    /// Enables or disables transform-aware hit testing for this transform.
+    pub fn hit_test_transformed(mut self, enabled: bool) -> Self {
+        self.hit_test_transformed = Some(enabled);
+
+        self
+    }
 }
 
 struct EffectElement {
     clip_shape: Option<ShapeKind>,
     content_shape: Option<ShapeKind>,
     allows_hit_testing: bool,
+    hit_test_transformed: bool,
     z_index: Option<f32>,
-    shadow: Option<Shadow>,
-    inner_shadow: Option<Shadow>,
+    shadow: Option<Animated<Shadow>>,
+    inner_shadow: Option<Animated<Shadow>>,
     blur_opaque: bool,
     filter: Option<FilterKind>,
     blend: BlendMode,
@@ -177,6 +205,8 @@ struct Shown {
     offset: Point,
     opacity: f32,
     blur: f32,
+    shadow: Option<Shadow>,
+    inner_shadow: Option<Shadow>,
     filter_amount: f32,
     filter_color: Color,
     rotation: f32,
@@ -193,6 +223,8 @@ impl EffectElement {
             offset: Point::new(self.offset_x.current(), self.offset_y.current()),
             opacity: self.opacity.current(),
             blur: self.blur.current(),
+            shadow: self.shadow.as_ref().map(Animated::current),
+            inner_shadow: self.inner_shadow.as_ref().map(Animated::current),
             filter_amount: self.filter_amount.current(),
             filter_color: self.filter_color.current(),
             rotation: self.rotation.current(),
@@ -210,6 +242,8 @@ impl EffectElement {
             || self.offset_y.animating()
             || self.opacity.animating()
             || self.blur.animating()
+            || self.shadow.as_ref().is_some_and(Animated::animating)
+            || self.inner_shadow.as_ref().is_some_and(Animated::animating)
             || self.filter_amount.animating()
             || self.filter_color.animating()
             || self.rotation.animating()
@@ -242,8 +276,8 @@ impl EffectElement {
             skew_y: shown.skew_y,
             transform: shown.transform,
             anchor: self.anchor,
-            shadow: self.shadow,
-            inner_shadow: self.inner_shadow,
+            shadow: shown.shadow,
+            inner_shadow: shown.inner_shadow,
             color_matrix: self.color_matrix(shown),
             blend: self.blend,
             compositing_group: self.compositing_group,
@@ -272,7 +306,7 @@ impl ElementKind for EffectElement {
             out.property("opacity", shown.opacity);
         }
 
-        if let Some(shadow) = &self.shadow {
+        if let Some(shadow) = &shown.shadow {
             out.property(
                 "shadow",
                 format!("r {:.1} ({:.1}, {:.1})", shadow.radius, shadow.x, shadow.y),
@@ -280,7 +314,7 @@ impl ElementKind for EffectElement {
             out.swatch("shadow color", shadow.color);
         }
 
-        if let Some(inner) = &self.inner_shadow {
+        if let Some(inner) = &shown.inner_shadow {
             out.property(
                 "inner shadow",
                 format!("r {:.1} ({:.1}, {:.1})", inner.radius, inner.x, inner.y),
@@ -351,17 +385,7 @@ impl ElementKind for EffectElement {
             out.property("blend", format!("{:?}", self.blend));
         }
 
-        if self.offset_x.animating()
-            || self.offset_y.animating()
-            || self.opacity.animating()
-            || self.blur.animating()
-            || self.rotation.animating()
-            || self.scale_x.animating()
-            || self.scale_y.animating()
-            || self.skew_x.animating()
-            || self.skew_y.animating()
-            || self.transform.animating()
-        {
+        if self.animating() {
             out.badges.animating = true;
         }
 
@@ -478,6 +502,19 @@ impl ElementKind for EffectElement {
         self.shown().offset
     }
 
+    fn map_hit_point(&self, frame: Rect, point: Point) -> Option<Point> {
+        let shown = self.shown();
+
+        if self.hit_test_transformed {
+            self.composite(&shown).inverse_hit_point(frame, point)
+        } else {
+            Some(Point::new(
+                point.x - shown.offset.x,
+                point.y - shown.offset.y,
+            ))
+        }
+    }
+
     fn allows_hit_testing(&self) -> bool {
         self.allows_hit_testing
     }
@@ -505,11 +542,12 @@ impl ElementKind for EffectElement {
             return false;
         }
 
-        // The content is drawn offset, so it is hit there. The shapes are tested at the frame, and
-        // the point is moved instead.
-        let offset = self.shown().offset;
-        let point = Point::new(point.x - offset.x, point.y - offset.y);
+        // The content is drawn offset (and optionally transformed), so the pointer is mapped back
+        // into layout coordinates before testing shapes and descendants.
         let frame = layout.frame_of(id);
+        let Some(point) = self.map_hit_point(frame, point) else {
+            return false;
+        };
         let content = Self::content(layout, id);
 
         if let Some(shape) = &self.content_shape {
@@ -542,10 +580,28 @@ struct Effected {
 }
 
 impl Effects {
+    fn has_transform(&self) -> bool {
+        self.rotation.is_some()
+            || self.scale.is_some()
+            || self.skew.is_some()
+            || self.transform.is_some()
+    }
+
+    fn hit_test_transformed_prop(&self) -> Prop<bool> {
+        match self.hit_test_transformed {
+            Some(enabled) => Prop::Value(enabled),
+            None => Prop::from_environment(|environment: &EnvironmentValues| {
+                environment.get::<HitTestTransformedKey>()
+            }),
+        }
+    }
+
     /// Whether `self` and `other` bind the exact same set of animated/reactive properties so
     /// an existing `EffectElement` can be updated in place.
     fn same_binding_shape(&self, other: &Effects) -> bool {
         self.blur.is_some() == other.blur.is_some()
+            && self.shadow.is_some() == other.shadow.is_some()
+            && self.inner_shadow.is_some() == other.inner_shadow.is_some()
             && self.color_filter.as_ref().map(ColorFilter::kind)
                 == other.color_filter.as_ref().map(ColorFilter::kind)
             && self.rotation.is_some() == other.rotation.is_some()
@@ -569,9 +625,13 @@ impl ViewNode for Effected {
             clip_shape: effects.clip_shape.as_ref().map(|s| s.kind().clone()),
             content_shape: effects.content_shape.as_ref().map(|s| s.kind().clone()),
             allows_hit_testing: !effects.ignores_hits,
+            hit_test_transformed: effects.hit_test_transformed.unwrap_or(false),
             z_index: None,
-            shadow: effects.shadow,
-            inner_shadow: effects.inner_shadow,
+            shadow: effects.shadow.as_ref().map(|_| Animated::new(Shadow::NONE)),
+            inner_shadow: effects
+                .inner_shadow
+                .as_ref()
+                .map(|_| Animated::new(Shadow::NONE)),
             blur_opaque: effects.blur.as_ref().is_some_and(|(_, opaque)| *opaque),
             filter: effects.color_filter.as_ref().map(ColorFilter::kind),
             blend: effects.blend_mode.unwrap_or_default(),
@@ -598,6 +658,51 @@ impl ViewNode for Effected {
             skew_y: Animated::new(0.0),
             transform: Animated::new(Transform2D::IDENTITY),
         });
+
+        if let Some(shadow) = &effects.shadow {
+            context.bind_animated_as(
+                id,
+                "shadow",
+                shadow.clone(),
+                |effect: &mut EffectElement, shadow, animation| {
+                    let shadow = sanitize_shadow(shadow);
+
+                    effect
+                        .shadow
+                        .as_mut()
+                        .map_or(Change::None, |slot| glide(slot, shadow, animation))
+                },
+            );
+        }
+
+        if let Some(inner_shadow) = &effects.inner_shadow {
+            context.bind_animated_as(
+                id,
+                "inner_shadow",
+                inner_shadow.clone(),
+                |effect: &mut EffectElement, shadow, animation| {
+                    let shadow = sanitize_shadow(shadow);
+
+                    effect
+                        .inner_shadow
+                        .as_mut()
+                        .map_or(Change::None, |slot| glide(slot, shadow, animation))
+                },
+            );
+        }
+
+        if effects.has_transform() {
+            context.bind_as(
+                id,
+                "hit_test_transformed",
+                effects.hit_test_transformed_prop(),
+                |effect: &mut EffectElement, enabled| {
+                    effect.hit_test_transformed = enabled;
+
+                    Change::None
+                },
+            );
+        }
 
         if let Some((radius, _)) = &effects.blur {
             context.bind_animated_as(
@@ -784,8 +889,6 @@ impl ViewNode for Effected {
         let clip_shape = effects.clip_shape.as_ref().map(|s| s.kind().clone());
         let content_shape = effects.content_shape.as_ref().map(|s| s.kind().clone());
         let allows_hit_testing = !effects.ignores_hits;
-        let shadow = effects.shadow;
-        let inner_shadow = effects.inner_shadow;
         let blur_opaque = effects.blur.as_ref().is_some_and(|(_, opaque)| *opaque);
         let blend = effects.blend_mode.unwrap_or_default();
         let compositing_group = effects.compositing_group;
@@ -807,14 +910,6 @@ impl ViewNode for Effected {
                     element.content_area = AreaCache::default();
                 }
                 element.allows_hit_testing = allows_hit_testing;
-                if element.shadow != shadow {
-                    element.shadow = shadow;
-                    paint = true;
-                }
-                if element.inner_shadow != inner_shadow {
-                    element.inner_shadow = inner_shadow;
-                    paint = true;
-                }
                 if element.blur_opaque != blur_opaque {
                     element.blur_opaque = blur_opaque;
                     paint = true;
@@ -841,6 +936,20 @@ impl ViewNode for Effected {
         }
 
         let mut ok = true;
+
+        if let Some(shadow) = &effects.shadow {
+            ok &= context.rebind::<EffectElement, Shadow>(id, "shadow", shadow.clone());
+        }
+        if let Some(inner_shadow) = &effects.inner_shadow {
+            ok &= context.rebind::<EffectElement, Shadow>(id, "inner_shadow", inner_shadow.clone());
+        }
+        if effects.has_transform() {
+            ok &= context.rebind::<EffectElement, bool>(
+                id,
+                "hit_test_transformed",
+                effects.hit_test_transformed_prop(),
+            );
+        }
 
         if let Some((radius, _)) = &effects.blur {
             ok &= context.rebind::<EffectElement, f32>(id, "blur", radius.clone());
@@ -885,6 +994,30 @@ impl ViewNode for Effected {
 /// `value` when it is a number, and `fallback` for what is not.
 fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
+}
+
+fn sanitize_shadow(shadow: Shadow) -> Shadow {
+    let color = if [
+        shadow.color.r,
+        shadow.color.g,
+        shadow.color.b,
+        shadow.color.a,
+    ]
+    .iter()
+    .all(|c| c.is_finite())
+    {
+        shadow.color
+    } else {
+        Color::CLEAR
+    };
+
+    Shadow {
+        color,
+        radius: finite_or(shadow.radius, 0.0).max(0.0),
+        x: finite_or(shadow.x, 0.0),
+        y: finite_or(shadow.y, 0.0),
+        spread: finite_or(shadow.spread, 0.0),
+    }
 }
 
 /// Moves an animated value to `value`, with `animation` if there is one, and says what that asks
@@ -1071,23 +1204,27 @@ pub trait EffectsExt: IntoView + Sized {
         self.inner_shadow(options(ShadowOptions::default()).shadow)
     }
 
-    /// A shadow of the shape of what the view draws.
-    fn shadow(self, shadow: Shadow) -> View {
+    /// A shadow of the shape of what the view draws. Accepts a static [`Shadow`], a theme
+    /// [`ShadowToken`](crate::ShadowToken), or any reactive prop, and glides smoothly when
+    /// animated.
+    fn shadow(self, shadow: impl IntoProp<Shadow>) -> View {
         effected(
             self,
             Effects {
-                shadow: Some(shadow),
+                shadow: Some(shadow.into_prop()),
                 ..Effects::default()
             },
         )
     }
 
-    /// A shadow inside the shape of what the view draws, from its edges inward.
-    fn inner_shadow(self, shadow: Shadow) -> View {
+    /// A shadow inside the shape of what the view draws, from its edges inward. Accepts a static
+    /// [`Shadow`], a theme [`ShadowToken`](crate::ShadowToken), or any reactive prop, and glides
+    /// smoothly when animated.
+    fn inner_shadow(self, shadow: impl IntoProp<Shadow>) -> View {
         effected(
             self,
             Effects {
-                inner_shadow: Some(shadow),
+                inner_shadow: Some(shadow.into_prop()),
                 ..Effects::default()
             },
         )
@@ -1210,11 +1347,14 @@ pub trait EffectsExt: IntoView + Sized {
         degrees: impl IntoProp<f32>,
         options: impl FnOnce(AnchorOptions) -> AnchorOptions,
     ) -> View {
+        let options = options(AnchorOptions::default());
+
         effected(
             self,
             Effects {
                 rotation: Some(degrees.into_prop()),
-                anchor: options(AnchorOptions::default()).anchor,
+                anchor: options.anchor,
+                hit_test_transformed: options.hit_test_transformed,
                 ..Effects::default()
             },
         )
@@ -1248,11 +1388,14 @@ pub trait EffectsExt: IntoView + Sized {
         y: impl IntoProp<f32>,
         options: impl FnOnce(AnchorOptions) -> AnchorOptions,
     ) -> View {
+        let options = options(AnchorOptions::default());
+
         effected(
             self,
             Effects {
                 scale: Some((x.into_prop(), y.into_prop())),
-                anchor: options(AnchorOptions::default()).anchor,
+                anchor: options.anchor,
+                hit_test_transformed: options.hit_test_transformed,
                 ..Effects::default()
             },
         )
@@ -1271,11 +1414,14 @@ pub trait EffectsExt: IntoView + Sized {
         y_degrees: impl IntoProp<f32>,
         options: impl FnOnce(AnchorOptions) -> AnchorOptions,
     ) -> View {
+        let options = options(AnchorOptions::default());
+
         effected(
             self,
             Effects {
                 skew: Some((x_degrees.into_prop(), y_degrees.into_prop())),
-                anchor: options(AnchorOptions::default()).anchor,
+                anchor: options.anchor,
+                hit_test_transformed: options.hit_test_transformed,
                 ..Effects::default()
             },
         )
@@ -1313,14 +1459,27 @@ pub trait EffectsExt: IntoView + Sized {
         transform: impl IntoProp<Transform2D>,
         options: impl FnOnce(AnchorOptions) -> AnchorOptions,
     ) -> View {
+        let options = options(AnchorOptions::default());
+
         effected(
             self,
             Effects {
                 transform: Some(transform.into_prop()),
-                anchor: options(AnchorOptions::default()).anchor,
+                anchor: options.anchor,
+                hit_test_transformed: options.hit_test_transformed,
                 ..Effects::default()
             },
         )
+    }
+
+    /// Enables or disables transform-aware hit testing for transformed views in this subtree.
+    ///
+    /// When enabled, pointer coordinates are mapped through the inverse layer transform before hit
+    /// testing and delivering pointer events to descendants.
+    fn hit_test_transformed(self, enabled: impl IntoProp<bool>) -> View {
+        use crate::environment::environment_ext::EnvironmentExt;
+
+        self.environment::<HitTestTransformedKey>(enabled)
     }
 
     /// Where the view is among its siblings: higher is in front.

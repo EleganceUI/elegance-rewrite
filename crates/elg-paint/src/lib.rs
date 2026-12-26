@@ -5,10 +5,10 @@ mod effects;
 mod gradient;
 mod matrix;
 
-pub use color::{Color, linear_to_srgb, srgb_to_linear};
-pub use effects::{BlendMode, LayerTransform, Shadow};
+pub use color::{Color, ColorSpace, linear_to_srgb, srgb_to_linear};
+pub use effects::{BlendMode, LayerTransform, Shadow, TextShadow, TextStroke};
 pub use gradient::{
     AngularGradient, BackdropFill, EllipticalGradient, GradientStop, LinearGradient,
-    RadialGradient, ShapeStyle, Stops, UnitPoint, linear_premultiplied_to_srgb,
+    RadialGradient, ShapeStyle, SpreadMode, Stops, UnitPoint, linear_premultiplied_to_srgb,
 };
 pub use matrix::ColorMatrix;

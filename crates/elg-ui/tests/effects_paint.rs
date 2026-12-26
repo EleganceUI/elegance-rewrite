@@ -134,14 +134,14 @@ fn a_colour_filter_changes_the_border_the_shadows_and_the_stops_of_a_gradient() 
     assert_eq!(box_shadow.color, matrix.apply(shadow.color));
     assert_eq!(rect_of(&commands[1]).fill, style(matrix.apply(red())));
 
-    let gradient = ShapeStyle::Linear(elg_paint::LinearGradient {
-        stops: elg_paint::Stops(vec![
+    let gradient = ShapeStyle::Linear(elg_paint::LinearGradient::new(
+        elg_paint::Stops(vec![
             elg_paint::GradientStop::new(red(), 0.0),
             elg_paint::GradientStop::new(Color::new(0.1, 0.2, 0.3, 1.0), 1.0),
         ]),
-        start: UnitPoint::LEADING,
-        end: UnitPoint::TRAILING,
-    });
+        UnitPoint::LEADING,
+        UnitPoint::TRAILING,
+    ));
     let commands = paint(&Rectangle.fill(gradient).frame(40.0, 20.0).grayscale(1.0));
     let ShapeStyle::Linear(filtered) = &rect_of(&commands[0]).fill else {
         panic!("a gradient");

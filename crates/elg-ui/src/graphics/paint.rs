@@ -406,7 +406,27 @@ pub(crate) fn draw_bounds(commands: &[Command]) -> Option<Rect> {
     for command in commands {
         match command {
             Command::Rect(c) => add(c.rect),
-            Command::Glyphs(c) => add(c.bounds),
+            Command::Glyphs(c) => {
+                let stroke = c
+                    .stroke
+                    .filter(|s| s.color.a > 0.0 && s.width.is_finite() && s.width > 0.0)
+                    .map_or(0.0, |s| s.width);
+                let mut rect = c.bounds.outset(stroke);
+
+                if let Some(shadow) = c.shadow.filter(|s| s.color.a > 0.0) {
+                    let radius = if shadow.radius.is_finite() {
+                        shadow.radius.max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let dx = if shadow.x.is_finite() { shadow.x } else { 0.0 };
+                    let dy = if shadow.y.is_finite() { shadow.y } else { 0.0 };
+
+                    rect = rect.union(rect.translated(dx, dy).outset(2.0 * radius + 1.0));
+                }
+
+                add(rect);
+            }
             Command::Path(c) => add(path_bounds(c)),
             Command::Image(c) => add(c.rect),
             Command::Video(c) => add(c.rect),
@@ -526,6 +546,16 @@ pub(crate) fn scaled(commands: &mut [Command], scale: f32, pivot: Point) {
 
                 c.size *= scale;
                 c.bounds = rect(c.bounds);
+
+                if let Some(text_shadow) = &mut c.shadow {
+                    text_shadow.radius *= scale;
+                    text_shadow.x *= scale;
+                    text_shadow.y *= scale;
+                }
+
+                if let Some(text_stroke) = &mut c.stroke {
+                    text_stroke.width *= scale;
+                }
             }
             Command::BoxShadow(c) => {
                 c.rect = rect(c.rect);
@@ -628,7 +658,7 @@ impl Default for CompositeEffect {
 impl CompositeEffect {
     /// Combined 2D affine transform of scale, skew, rotation, and any explicit `Transform2D`, or
     /// `None` when all components are identity.
-    fn combined_transform(&self) -> Option<Transform2D> {
+    pub(crate) fn combined_transform(&self) -> Option<Transform2D> {
         if self.rotation == 0.0
             && self.scale_x == 1.0
             && self.scale_y == 1.0
@@ -654,6 +684,35 @@ impl CompositeEffect {
         }
 
         Some(matrix)
+    }
+
+    /// Maps `point` from the parent's coordinate space back into the child's layout coordinate
+    /// space by inverting the offset and layer transform applied by [`paint_composited`]. Returns
+    /// `None` when the transform is singular or non-finite.
+    pub(crate) fn inverse_hit_point(&self, frame: Rect, point: Point) -> Option<Point> {
+        let mut p = point;
+
+        if let Some(combined) = self.combined_transform() {
+            if self.scale_x == 0.0
+                || self.scale_y == 0.0
+                || !combined.is_finite()
+                || combined.determinant().abs() <= 1e-12
+            {
+                return None;
+            }
+
+            let pivot = Point::new(
+                frame.x + self.offset.x + self.anchor.x * frame.width,
+                frame.y + self.offset.y + self.anchor.y * frame.height,
+            );
+            let shifted_pivot = Point::new(pivot.x + combined.tx, pivot.y + combined.ty);
+            let layer_transform = LayerTransform::from_transform(combined, shifted_pivot);
+
+            p = layer_transform.invert_point(p)?;
+            p = Point::new(p.x - combined.tx, p.y - combined.ty);
+        }
+
+        Some(Point::new(p.x - self.offset.x, p.y - self.offset.y))
     }
 }
 
@@ -951,6 +1010,8 @@ mod tests {
                     y: 8.0,
                 }],
                 bounds: Rect::new(12.0, 0.0, 6.0, 10.0),
+                shadow: None,
+                stroke: None,
             }),
             Command::InnerShadow(InnerShadowCommand {
                 rect: Rect::new(10.0, 10.0, 20.0, 20.0),

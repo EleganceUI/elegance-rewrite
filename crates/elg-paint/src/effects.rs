@@ -1,6 +1,7 @@
 //! Blend modes, shadows and layer transforms.
 
 use crate::Color;
+use elg_animation::Interpolate;
 
 /// How a layer combines with what is behind it. The order is the W3C compositing list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -59,6 +60,28 @@ pub struct Shadow {
     pub spread: f32,
 }
 
+impl Shadow {
+    /// No visible shadow.
+    pub const NONE: Self = Self {
+        color: Color::CLEAR,
+        radius: 0.0,
+        x: 0.0,
+        y: 0.0,
+        spread: 0.0,
+    };
+
+    /// A shadow with the given colour, blur radius, offset, and spread.
+    pub const fn new(color: Color, radius: f32, x: f32, y: f32, spread: f32) -> Self {
+        Self {
+            color,
+            radius,
+            x,
+            y,
+            spread,
+        }
+    }
+}
+
 impl Default for Shadow {
     fn default() -> Self {
         Self {
@@ -67,6 +90,121 @@ impl Default for Shadow {
             x: 0.0,
             y: 0.0,
             spread: 0.0,
+        }
+    }
+}
+
+impl Interpolate for Shadow {
+    fn interpolate(&self, to: &Self, t: f64) -> Self {
+        Self {
+            color: self.color.interpolate(&to.color, t),
+            radius: self.radius.interpolate(&to.radius, t).max(0.0),
+            x: self.x.interpolate(&to.x, t),
+            y: self.y.interpolate(&to.y, t),
+            spread: self.spread.interpolate(&to.spread, t),
+        }
+    }
+}
+
+/// A shadow drawn behind glyphs of text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextShadow {
+    /// The shadow colour.
+    pub color: Color,
+    /// Blur radius in points; 0 draws a sharp shadow.
+    pub radius: f32,
+    /// Horizontal offset in points.
+    pub x: f32,
+    /// Vertical offset in points.
+    pub y: f32,
+}
+
+impl TextShadow {
+    /// No visible text shadow.
+    pub const NONE: Self = Self {
+        color: Color::CLEAR,
+        radius: 0.0,
+        x: 0.0,
+        y: 0.0,
+    };
+
+    /// A text shadow with `color`, blur `radius`, and offset `(x, y)` in points.
+    pub const fn new(color: Color, radius: f32, x: f32, y: f32) -> Self {
+        Self {
+            color,
+            radius,
+            x,
+            y,
+        }
+    }
+}
+
+impl Default for TextShadow {
+    fn default() -> Self {
+        Self {
+            color: Color::BLACK.with_alpha(0.33),
+            radius: 2.0,
+            x: 0.0,
+            y: 1.0,
+        }
+    }
+}
+
+impl From<Shadow> for TextShadow {
+    fn from(shadow: Shadow) -> Self {
+        Self {
+            color: shadow.color,
+            radius: shadow.radius,
+            x: shadow.x,
+            y: shadow.y,
+        }
+    }
+}
+
+impl Interpolate for TextShadow {
+    fn interpolate(&self, to: &Self, t: f64) -> Self {
+        Self {
+            color: self.color.interpolate(&to.color, t),
+            radius: self.radius.interpolate(&to.radius, t).max(0.0),
+            x: self.x.interpolate(&to.x, t),
+            y: self.y.interpolate(&to.y, t),
+        }
+    }
+}
+
+/// An outline drawn around the glyphs of text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextStroke {
+    /// The outline colour.
+    pub color: Color,
+    /// The outline width in points.
+    pub width: f32,
+}
+
+impl TextStroke {
+    /// No visible text outline.
+    pub const NONE: Self = Self {
+        color: Color::CLEAR,
+        width: 0.0,
+    };
+
+    /// A text outline in `color` with `width` in points.
+    pub const fn new(color: Color, width: f32) -> Self {
+        Self { color, width }
+    }
+}
+
+impl Default for TextStroke {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl Interpolate for TextStroke {
+    fn interpolate(&self, to: &Self, t: f64) -> Self {
+        Self {
+            color: self.color.interpolate(&to.color, t),
+            width: self.width.interpolate(&to.width, t).max(0.0),
         }
     }
 }
@@ -221,5 +359,31 @@ mod tests {
         assert_eq!(BlendMode::default(), BlendMode::Normal);
         let shadow = Shadow::default();
         assert_eq!((shadow.radius, shadow.color.a), (8.0, 0.33));
+        assert_eq!(TextShadow::default().radius, 2.0);
+        assert_eq!(TextStroke::default(), TextStroke::NONE);
+    }
+
+    #[test]
+    fn shadow_text_shadow_and_text_stroke_interpolate_all_fields() {
+        let from = Shadow::new(Color::new(0.0, 0.0, 0.0, 0.2), 2.0, -4.0, 2.0, -1.0);
+        let to = Shadow::new(Color::new(1.0, 0.5, 0.0, 0.8), 10.0, 4.0, 6.0, 3.0);
+        let mid = from.interpolate(&to, 0.5);
+
+        assert!((mid.radius - 6.0).abs() < 1e-6);
+        assert!((mid.x - 0.0).abs() < 1e-6);
+        assert!((mid.y - 4.0).abs() < 1e-6);
+        assert!((mid.spread - 1.0).abs() < 1e-6);
+        assert!((mid.color.r - 0.5).abs() < 1e-6 && (mid.color.a - 0.5).abs() < 1e-6);
+
+        // Overshooting springs never produce a negative blur radius or stroke width.
+        let overshoot = to.interpolate(&Shadow::NONE, 1.5);
+        assert_eq!(overshoot.radius, 0.0);
+
+        let ts = TextShadow::from(from).interpolate(&TextShadow::from(to), 0.5);
+        assert!((ts.radius - 6.0).abs() < 1e-6 && (ts.y - 4.0).abs() < 1e-6);
+
+        let stroke = TextStroke::new(Color::BLACK, 1.0)
+            .interpolate(&TextStroke::new(Color::WHITE, 3.0), 0.5);
+        assert!((stroke.width - 2.0).abs() < 1e-6 && (stroke.color.r - 0.5).abs() < 1e-6);
     }
 }

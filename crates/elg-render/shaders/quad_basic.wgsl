@@ -102,8 +102,18 @@ fn shade_glyph(in: Varyings) -> vec4f {
     let field = textureSampleLevel(image, image_sampler, uv, 0.0);
     let distance = median(field.r, field.g, field.b) - 0.5;
     let screen_range = max(in.params.x, 1.0);
-    let coverage = clamp(distance * screen_range + 0.5, 0.0, 1.0);
-    return in.color * coverage;
+    let fill_cov = clamp(distance * screen_range + 0.5, 0.0, 1.0);
+    let stroke_px = in.params.z;
+    if (stroke_px > 0.0) {
+        let true_dist = max(distance, field.a - 0.5);
+        let outer_cov = clamp(true_dist * screen_range + stroke_px + 0.5, 0.0, 1.0);
+        if (in.params.w > 0.5) {
+            return in.border_color * outer_cov;
+        }
+        let stroke_cov = max(outer_cov - fill_cov, 0.0);
+        return in.color * fill_cov + in.border_color * stroke_cov;
+    }
+    return in.color * fill_cov;
 }
 
 fn shade_layer(in: Varyings) -> vec4f {

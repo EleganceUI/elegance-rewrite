@@ -544,22 +544,22 @@ fn color_popover_body(picker: ColorPickerConfiguration) -> View {
         ctx.draw_rect(
             area,
             CornerRadii::default(),
-            ShapeStyle::Linear(LinearGradient {
-                stops: Stops::evenly(&[Color::WHITE, pure]),
-                start: UnitPoint::LEADING,
-                end: UnitPoint::TRAILING,
-            }),
+            ShapeStyle::Linear(LinearGradient::new(
+                Stops::evenly(&[Color::WHITE, pure]),
+                UnitPoint::LEADING,
+                UnitPoint::TRAILING,
+            )),
             Color::CLEAR,
             0.0,
         );
         ctx.draw_rect(
             area,
             CornerRadii::default(),
-            ShapeStyle::Linear(LinearGradient {
-                stops: Stops::evenly(&[Color::CLEAR, Color::BLACK]),
-                start: UnitPoint::TOP,
-                end: UnitPoint::BOTTOM,
-            }),
+            ShapeStyle::Linear(LinearGradient::new(
+                Stops::evenly(&[Color::CLEAR, Color::BLACK]),
+                UnitPoint::TOP,
+                UnitPoint::BOTTOM,
+            )),
             Color::CLEAR,
             0.0,
         );
@@ -611,8 +611,8 @@ fn color_popover_body(picker: ColorPickerConfiguration) -> View {
         ctx.draw_rect(
             Rect::new(0.0, 0.0, SV_W, BAR_H),
             CornerRadii::default(),
-            ShapeStyle::Linear(LinearGradient {
-                stops: Stops::evenly(&[
+            ShapeStyle::Linear(LinearGradient::new(
+                Stops::evenly(&[
                     Color::rgb(1.0, 0.0, 0.0),
                     Color::rgb(1.0, 1.0, 0.0),
                     Color::rgb(0.0, 1.0, 0.0),
@@ -621,9 +621,9 @@ fn color_popover_body(picker: ColorPickerConfiguration) -> View {
                     Color::rgb(1.0, 0.0, 1.0),
                     Color::rgb(1.0, 0.0, 0.0),
                 ]),
-                start: UnitPoint::LEADING,
-                end: UnitPoint::TRAILING,
-            }),
+                UnitPoint::LEADING,
+                UnitPoint::TRAILING,
+            )),
             Color::CLEAR,
             0.0,
         );
@@ -642,11 +642,11 @@ fn color_popover_body(picker: ColorPickerConfiguration) -> View {
             ctx.draw_rect(
                 Rect::new(0.0, 0.0, SV_W, BAR_H),
                 CornerRadii::default(),
-                ShapeStyle::Linear(LinearGradient {
-                    stops: Stops::evenly(&[Color::new(r, g, b, 0.0), Color::new(r, g, b, 1.0)]),
-                    start: UnitPoint::LEADING,
-                    end: UnitPoint::TRAILING,
-                }),
+                ShapeStyle::Linear(LinearGradient::new(
+                    Stops::evenly(&[Color::new(r, g, b, 0.0), Color::new(r, g, b, 1.0)]),
+                    UnitPoint::LEADING,
+                    UnitPoint::TRAILING,
+                )),
                 Color::CLEAR,
                 0.0,
             );

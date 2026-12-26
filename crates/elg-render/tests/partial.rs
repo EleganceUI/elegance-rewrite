@@ -50,11 +50,11 @@ fn layer(
 fn scene_at(step: i32, scale: f32) -> Scene {
     let s = step as f32;
     let mut c: Vec<Command> = Vec::new();
-    let gradient = ShapeStyle::Linear(LinearGradient {
-        stops: Stops::evenly(&[fill(0.2, 0.4, 1.0), fill(0.1, 0.8, 0.5)]),
-        start: UnitPoint::LEADING,
-        end: UnitPoint::TRAILING,
-    });
+    let gradient = ShapeStyle::Linear(LinearGradient::new(
+        Stops::evenly(&[fill(0.2, 0.4, 1.0), fill(0.1, 0.8, 0.5)]),
+        UnitPoint::LEADING,
+        UnitPoint::TRAILING,
+    ));
     c.push(rect(
         Rect::new(0.0, 0.0, WIDTH, 50.0),
         CornerRadii::default(),
