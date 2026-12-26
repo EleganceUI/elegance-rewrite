@@ -199,6 +199,166 @@ impl CornerRadii {
     }
 }
 
+/// The horizontal reading and layout direction of a user interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LayoutDirection {
+    /// Leading is left and trailing is right.
+    #[default]
+    LeftToRight,
+    /// Leading is right and trailing is left.
+    RightToLeft,
+}
+
+impl LayoutDirection {
+    /// Whether this direction is right-to-left.
+    pub const fn is_rtl(self) -> bool {
+        matches!(self, Self::RightToLeft)
+    }
+}
+
+/// Physical safe-area insets of a window in logical points (for notches, rounded corners,
+/// title bars, or system overlays).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SafeAreaInsets {
+    /// Inset from the top edge.
+    pub top: f32,
+    /// Inset from the bottom edge.
+    pub bottom: f32,
+    /// Inset from the physical left edge.
+    pub left: f32,
+    /// Inset from the physical right edge.
+    pub right: f32,
+}
+
+impl SafeAreaInsets {
+    /// Zero insets on every edge.
+    pub const ZERO: Self = Self {
+        top: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+        right: 0.0,
+    };
+
+    /// Safe-area insets from physical edges `(top, left, bottom, right)`.
+    pub const fn new(top: f32, left: f32, bottom: f32, right: f32) -> Self {
+        Self {
+            top,
+            bottom,
+            left,
+            right,
+        }
+    }
+
+    /// Whether every inset is zero (or non-positive after sanitization).
+    pub fn is_zero(self) -> bool {
+        let s = self.sanitized();
+
+        s.top == 0.0 && s.bottom == 0.0 && s.left == 0.0 && s.right == 0.0
+    }
+
+    /// Clamps non-finite and negative insets to zero.
+    pub fn sanitized(self) -> Self {
+        let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+
+        Self {
+            top: clean(self.top),
+            bottom: clean(self.bottom),
+            left: clean(self.left),
+            right: clean(self.right),
+        }
+    }
+
+    /// Converts these physical insets into directional [`EdgeInsets`] for `direction`.
+    pub fn to_edge_insets(self, direction: LayoutDirection) -> EdgeInsets {
+        let s = self.sanitized();
+
+        match direction {
+            LayoutDirection::LeftToRight => EdgeInsets {
+                top: s.top,
+                leading: s.left,
+                bottom: s.bottom,
+                trailing: s.right,
+            },
+            LayoutDirection::RightToLeft => EdgeInsets {
+                top: s.top,
+                leading: s.right,
+                bottom: s.bottom,
+                trailing: s.left,
+            },
+        }
+    }
+
+    /// Keeps only the insets corresponding to `edges` in `direction`, zeroing the rest.
+    pub fn masked(self, edges: Edges, direction: LayoutDirection) -> Self {
+        let s = self.sanitized();
+        let (left_edge, right_edge) = match direction {
+            LayoutDirection::LeftToRight => (Edges::LEADING, Edges::TRAILING),
+            LayoutDirection::RightToLeft => (Edges::TRAILING, Edges::LEADING),
+        };
+
+        Self {
+            top: if edges.contains(Edges::TOP) {
+                s.top
+            } else {
+                0.0
+            },
+            bottom: if edges.contains(Edges::BOTTOM) {
+                s.bottom
+            } else {
+                0.0
+            },
+            left: if edges.contains(left_edge) {
+                s.left
+            } else {
+                0.0
+            },
+            right: if edges.contains(right_edge) {
+                s.right
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// Zeroes out the insets corresponding to `edges` in `direction`, keeping the rest.
+    pub fn ignoring(self, edges: Edges, direction: LayoutDirection) -> Self {
+        let s = self.sanitized();
+        let (left_edge, right_edge) = match direction {
+            LayoutDirection::LeftToRight => (Edges::LEADING, Edges::TRAILING),
+            LayoutDirection::RightToLeft => (Edges::TRAILING, Edges::LEADING),
+        };
+
+        Self {
+            top: if edges.contains(Edges::TOP) {
+                0.0
+            } else {
+                s.top
+            },
+            bottom: if edges.contains(Edges::BOTTOM) {
+                0.0
+            } else {
+                s.bottom
+            },
+            left: if edges.contains(left_edge) {
+                0.0
+            } else {
+                s.left
+            },
+            right: if edges.contains(right_edge) {
+                0.0
+            } else {
+                s.right
+            },
+        }
+    }
+}
+
+impl From<SafeAreaInsets> for EdgeInsets {
+    fn from(insets: SafeAreaInsets) -> Self {
+        insets.to_edge_insets(LayoutDirection::LeftToRight)
+    }
+}
+
 /// Space on each side. Leading and trailing flip with the layout direction.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EdgeInsets {
@@ -232,6 +392,22 @@ impl EdgeInsets {
             trailing: horizontal,
         }
     }
+
+    /// The physical left inset for `direction`.
+    pub const fn left(self, direction: LayoutDirection) -> f32 {
+        match direction {
+            LayoutDirection::LeftToRight => self.leading,
+            LayoutDirection::RightToLeft => self.trailing,
+        }
+    }
+
+    /// The physical right inset for `direction`.
+    pub const fn right(self, direction: LayoutDirection) -> f32 {
+        match direction {
+            LayoutDirection::LeftToRight => self.trailing,
+            LayoutDirection::RightToLeft => self.leading,
+        }
+    }
 }
 
 /// A horizontal position within a space.
@@ -244,6 +420,20 @@ pub enum HorizontalAlignment {
     Center,
     /// The trailing edge.
     Trailing,
+}
+
+impl HorizontalAlignment {
+    /// Fraction across the horizontal axis (0.0 is physical left, 1.0 is physical right) in
+    /// `direction`.
+    pub const fn fraction_in(self, direction: LayoutDirection) -> f32 {
+        match (self, direction) {
+            (Self::Leading, LayoutDirection::LeftToRight)
+            | (Self::Trailing, LayoutDirection::RightToLeft) => 0.0,
+            (Self::Center, _) => 0.5,
+            (Self::Trailing, LayoutDirection::LeftToRight)
+            | (Self::Leading, LayoutDirection::RightToLeft) => 1.0,
+        }
+    }
 }
 
 /// A vertical position within a space.
@@ -472,5 +662,80 @@ mod tests {
             }
         );
         assert_eq!(Alignment::default(), Alignment::CENTER);
+    }
+
+    #[test]
+    fn layout_direction_flips_leading_and_trailing_for_insets_and_alignment() {
+        let insets = EdgeInsets {
+            top: 4.0,
+            leading: 10.0,
+            bottom: 8.0,
+            trailing: 20.0,
+        };
+
+        assert_eq!(insets.left(LayoutDirection::LeftToRight), 10.0);
+        assert_eq!(insets.right(LayoutDirection::LeftToRight), 20.0);
+        assert_eq!(insets.left(LayoutDirection::RightToLeft), 20.0);
+        assert_eq!(insets.right(LayoutDirection::RightToLeft), 10.0);
+
+        assert_eq!(
+            HorizontalAlignment::Leading.fraction_in(LayoutDirection::LeftToRight),
+            0.0
+        );
+        assert_eq!(
+            HorizontalAlignment::Trailing.fraction_in(LayoutDirection::LeftToRight),
+            1.0
+        );
+        assert_eq!(
+            HorizontalAlignment::Leading.fraction_in(LayoutDirection::RightToLeft),
+            1.0
+        );
+        assert_eq!(
+            HorizontalAlignment::Trailing.fraction_in(LayoutDirection::RightToLeft),
+            0.0
+        );
+        assert_eq!(
+            HorizontalAlignment::Center.fraction_in(LayoutDirection::RightToLeft),
+            0.5
+        );
+    }
+
+    #[test]
+    fn safe_area_insets_sanitize_mask_ignore_and_convert_with_direction() {
+        let raw = SafeAreaInsets::new(44.0, 12.0, -5.0, f32::NAN);
+        let clean = raw.sanitized();
+
+        assert_eq!(clean, SafeAreaInsets::new(44.0, 12.0, 0.0, 0.0));
+        assert!(!clean.is_zero());
+        assert!(SafeAreaInsets::ZERO.is_zero());
+
+        let physical = SafeAreaInsets::new(20.0, 8.0, 16.0, 24.0);
+
+        assert_eq!(
+            physical.to_edge_insets(LayoutDirection::LeftToRight),
+            EdgeInsets {
+                top: 20.0,
+                leading: 8.0,
+                bottom: 16.0,
+                trailing: 24.0,
+            }
+        );
+        assert_eq!(
+            physical.to_edge_insets(LayoutDirection::RightToLeft),
+            EdgeInsets {
+                top: 20.0,
+                leading: 24.0,
+                bottom: 16.0,
+                trailing: 8.0,
+            }
+        );
+        assert_eq!(
+            physical.masked(Edges::LEADING, LayoutDirection::RightToLeft),
+            SafeAreaInsets::new(0.0, 0.0, 0.0, 24.0)
+        );
+        assert_eq!(
+            physical.ignoring(Edges::TOP | Edges::LEADING, LayoutDirection::LeftToRight),
+            SafeAreaInsets::new(0.0, 0.0, 16.0, 24.0)
+        );
     }
 }

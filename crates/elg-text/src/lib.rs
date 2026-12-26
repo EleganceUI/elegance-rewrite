@@ -1,6 +1,7 @@
 //! Fonts, shaping, layout and glyph distance fields.
 
 mod atlas;
+mod bidi;
 mod bitmap;
 mod boundaries;
 mod cache;
@@ -19,6 +20,7 @@ mod worker;
 mod wrap;
 
 pub use atlas::{AtlasPacker, GlyphKey, INITIAL_SIDE, MAX_SIDE, Placed, Slot};
+pub use bidi::{BidiRun, TextDirection, mirrored_char};
 pub use bitmap::BitmapGlyph;
 pub use boundaries::{character_boundary, paragraph_around, word_around};
 pub use colour::{ColourColour, ColourFill, ColourGlyph, ColourPaint, ColourStop};

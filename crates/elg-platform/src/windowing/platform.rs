@@ -1,6 +1,6 @@
 //! [`WinitPlatform`]: the desktop [`Platform`] implementation backed by winit.
 
-use super::chrome::color_scheme;
+use super::chrome::{a11y_prefs, color_scheme};
 use super::clipboard::WinitClipboard;
 use super::handler::{Handler, Shared, display_clock};
 use super::menus as native_menus;
@@ -36,6 +36,9 @@ fn event_window(event: &Event) -> Option<WindowId> {
         | Event::FocusChanged { window, .. }
         | Event::VisibilityChanged { window, .. }
         | Event::DarkModeChanged { window, .. }
+        | Event::ReducedMotionChanged { window, .. }
+        | Event::TextScaleChanged { window, .. }
+        | Event::SafeAreaInsetsChanged { window, .. }
         | Event::FullscreenChanged { window, .. }
         | Event::MaximizedChanged { window, .. }
         | Event::Input { window, .. }
@@ -129,12 +132,27 @@ impl WinitPlatform {
         let display = DisplayFacts::of(&event_loop);
         let chooser = std::sync::Mutex::new(proxy.clone());
         let scheme = std::sync::Mutex::new(proxy.clone());
+        let motion_proxy = std::sync::Mutex::new(proxy.clone());
+        let scale_proxy = std::sync::Mutex::new(proxy.clone());
 
         color_scheme::follow(move |dark| {
             if let Ok(proxy) = scheme.lock() {
                 let _ = proxy.send_event(Wake::DarkMode(dark));
             }
         });
+
+        a11y_prefs::follow(
+            move |reduced| {
+                if let Ok(proxy) = motion_proxy.lock() {
+                    let _ = proxy.send_event(Wake::ReducedMotion(reduced));
+                }
+            },
+            move |scale| {
+                if let Ok(proxy) = scale_proxy.lock() {
+                    let _ = proxy.send_event(Wake::TextScale(scale));
+                }
+            },
+        );
 
         native_menus::set_chooser(Rc::new(move |window, id| {
             if let Ok(proxy) = chooser.lock() {

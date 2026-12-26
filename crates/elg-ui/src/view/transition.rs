@@ -169,7 +169,12 @@ impl ElementKind for TransitionElement {
         }
 
         let bounds = layout.frame_of(id);
-        let pose = self.transition.pose(progress, self.removing, bounds.size());
+        let transition = if layout.is_reduced_motion(id) {
+            self.transition.reduced()
+        } else {
+            self.transition
+        };
+        let pose = transition.pose(progress, self.removing, bounds.size());
         let mut inside = list.scratch();
 
         layout.paint(content, &mut inside);
@@ -243,9 +248,17 @@ impl TreeRef {
     /// The element comes in with `animation`; with none it is there at once.
     pub(crate) fn transition_in(&self, id: ElementId, animation: Option<&Animation>) {
         if let Some(animation) = animation {
+            let adapted;
+            let effective = if self.is_reduced_motion(id) && animation.respects_reduced_motion() {
+                adapted = animation.reduced();
+                &adapted
+            } else {
+                animation
+            };
+
             self.with_kind_mut::<TransitionElement, _>(id, |element| {
                 element.progress.set(0.0, None);
-                element.progress.set(1.0, Some(animation));
+                element.progress.set(1.0, Some(effective));
             });
             self.invalidate_paint(id);
         }
@@ -257,9 +270,16 @@ impl TreeRef {
         let Some(animation) = animation else {
             return false;
         };
+        let adapted;
+        let effective = if self.is_reduced_motion(id) && animation.respects_reduced_motion() {
+            adapted = animation.reduced();
+            &adapted
+        } else {
+            animation
+        };
         let started = self.with_kind_mut::<TransitionElement, _>(id, |element| {
             element.removing = true;
-            element.progress.set(0.0, Some(animation));
+            element.progress.set(0.0, Some(effective));
         });
 
         if started.is_some() {

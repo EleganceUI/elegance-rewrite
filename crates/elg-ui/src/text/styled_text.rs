@@ -283,7 +283,7 @@ impl Tapper {
         let data = self.data.borrow();
         let layout = data.layout(Some(frame.width))?;
         let local = Point::new(location.x - frame.x, location.y - frame.y);
-        let glyph = layout.glyph_at(local, frame.width, data.style.alignment)?;
+        let glyph = layout.glyph_at(local, frame.width, data.style.visual_alignment())?;
         let index = (glyph.run as usize).checked_sub(1)?;
 
         data.runs.get(index)?.on_tap.is_some().then_some(index)
@@ -398,7 +398,7 @@ impl ElementKind for StyledElement {
             strikethrough: data.style.strikethrough,
         };
         let origin = Point::new(frame.x, frame.y);
-        let alignment = data.style.alignment;
+        let alignment = data.style.visual_alignment();
 
         // Backgrounds under the lines, and both under the glyphs.
         list.commands.extend(run_backgrounds(
@@ -450,7 +450,7 @@ impl ElementKind for StyledElement {
             let Some(text) = data.layout(Some(bounds.width)) else {
                 return;
             };
-            (text, data.style.alignment)
+            (text, data.style.visual_alignment())
         };
 
         for (run, child) in &self.attachments {

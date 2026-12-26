@@ -1,6 +1,7 @@
 //! Text in runs: stretches of one text that are shaped in fonts of their own, kept together on a
 //! line, or stand for something else that takes room, and are laid out as one text.
 
+use crate::bidi::{BidiClass, BidiParagraph};
 use crate::wrap::BreakGlyph;
 use crate::{FontFeature, FontId, FontLibrary, ShapedGlyph};
 use std::ops::Range;
@@ -101,6 +102,10 @@ pub(crate) struct Shaped {
     /// The number of the run each glyph is in; 0 for none.
     pub runs: Vec<u32>,
     pub placeholders: Vec<bool>,
+    /// Resolved UAX #9 level per glyph (empty when the paragraph is pure LTR).
+    pub levels: Vec<u8>,
+    /// Original UAX #9 class per glyph (empty when the paragraph is pure LTR).
+    pub classes: Vec<BidiClass>,
     /// Where each run piece is, for the marks that break opportunities take.
     pub pieces: Vec<Piece>,
 }
@@ -113,8 +118,10 @@ pub(crate) struct Piece {
 }
 
 impl FontLibrary {
-    /// Shapes the paragraph `text[start..end]`, each run in its own font and what is between them
-    /// in `base`. Clusters are bytes from `start`.
+    /// Shapes the paragraph `text[range]`, each run in its own font and each BiDi directional run
+    /// with its explicit UAX #9 direction. Clusters are bytes from `range.start`, and glyphs are
+    /// stored in logical cluster order for wrapping (with intra-cluster visual order preserved).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape_paragraph(
         &self,
         text: &str,
@@ -123,11 +130,14 @@ impl FontLibrary {
         base: FontId,
         size: f32,
         base_features: &[FontFeature],
+        bidi: &BidiParagraph,
     ) -> Option<Shaped> {
         let mut shaped = Shaped {
             glyphs: Vec::new(),
             runs: Vec::new(),
             placeholders: Vec::new(),
+            levels: Vec::new(),
+            classes: Vec::new(),
             pieces: Vec::new(),
         };
         let mut cursor = range.start;
@@ -155,6 +165,7 @@ impl FontLibrary {
                 size,
                 0,
                 base_features,
+                bidi,
             )?;
             self.shape_run(
                 &mut shaped,
@@ -164,6 +175,7 @@ impl FontLibrary {
                 run,
                 size,
                 base_features,
+                bidi,
             )?;
             cursor = to;
         }
@@ -177,6 +189,7 @@ impl FontLibrary {
             size,
             0,
             base_features,
+            bidi,
         )?;
 
         Some(shaped)
@@ -194,18 +207,83 @@ impl FontLibrary {
         size: f32,
         number: u32,
         features: &[FontFeature],
+        bidi: &BidiParagraph,
     ) -> Option<Range<usize>> {
         let first = shaped.glyphs.len();
 
         if piece.start < piece.end {
-            let run =
-                self.shape_with_fallback_and_features(font, &text[piece.clone()], size, features)?;
+            if bidi.is_pure_ltr {
+                let run = self.shape_with_fallback_and_direction(
+                    font,
+                    &text[piece.clone()],
+                    size,
+                    Some(rustybuzz::Direction::LeftToRight),
+                    features,
+                )?;
 
-            for mut glyph in run.glyphs {
-                glyph.cluster += piece.start - origin;
-                shaped.glyphs.push(glyph);
-                shaped.runs.push(number);
-                shaped.placeholders.push(false);
+                for mut glyph in run.glyphs {
+                    glyph.cluster += piece.start - origin;
+                    shaped.glyphs.push(glyph);
+                    shaped.runs.push(number);
+                    shaped.placeholders.push(false);
+                }
+            } else {
+                // Split this styled slice along BiDi level boundaries so every rustybuzz call
+                // shapes one directional run with its exact UAX #9 direction.
+                let rel_start = piece.start - origin;
+                let rel_end = piece.end - origin;
+                let mut seg_start = rel_start;
+
+                while seg_start < rel_end {
+                    let level = bidi.level_at_byte(seg_start);
+                    let mut seg_end = seg_start;
+                    let slice = &text[(origin + seg_start)..(origin + rel_end)];
+
+                    for (offset, ch) in slice.char_indices() {
+                        let at = seg_start + offset;
+                        if bidi.level_at_byte(at) != level {
+                            break;
+                        }
+                        seg_end = at + ch.len_utf8();
+                    }
+
+                    if seg_end <= seg_start {
+                        break;
+                    }
+
+                    let rtl = level % 2 == 1;
+                    let direction = Some(if rtl {
+                        rustybuzz::Direction::RightToLeft
+                    } else {
+                        rustybuzz::Direction::LeftToRight
+                    });
+                    let mut run = self.shape_with_fallback_and_direction(
+                        font,
+                        &text[(origin + seg_start)..(origin + seg_end)],
+                        size,
+                        direction,
+                        features,
+                    )?;
+
+                    // rustybuzz emits RTL glyphs in visual (descending cluster) order; convert
+                    // clusters to logical order for line wrapping while keeping intra-cluster
+                    // glyph order intact so line-level L2 reordering restores exact visual order.
+                    if rtl {
+                        reverse_clusters(&mut run.glyphs);
+                    }
+
+                    for mut glyph in run.glyphs {
+                        glyph.cluster += seg_start;
+                        let class = bidi.original_class_at_byte(glyph.cluster);
+                        shaped.glyphs.push(glyph);
+                        shaped.runs.push(number);
+                        shaped.placeholders.push(false);
+                        shaped.levels.push(level);
+                        shaped.classes.push(class);
+                    }
+
+                    seg_start = seg_end;
+                }
             }
         }
 
@@ -223,21 +301,27 @@ impl FontLibrary {
         run: &CleanRun,
         size: f32,
         base_features: &[FontFeature],
+        bidi: &BidiParagraph,
     ) -> Option<()> {
         let glyphs = match run.placeholder {
             Some(ems) => {
                 let first = shaped.glyphs.len();
+                let rel = piece.start - origin;
 
                 shaped.glyphs.push(ShapedGlyph {
                     font: run.font,
                     glyph: 0,
-                    cluster: piece.start - origin,
+                    cluster: rel,
                     advance: ems * size,
                     x_offset: 0.0,
                     y_offset: 0.0,
                 });
                 shaped.runs.push(run.number);
                 shaped.placeholders.push(true);
+                if !bidi.is_pure_ltr {
+                    shaped.levels.push(bidi.level_at_byte(rel));
+                    shaped.classes.push(bidi.original_class_at_byte(rel));
+                }
 
                 first..first + 1
             }
@@ -252,6 +336,7 @@ impl FontLibrary {
                         size,
                         run.number,
                         base_features,
+                        bidi,
                     )?
                 } else {
                     let mut merged = Vec::with_capacity(base_features.len() + run.features.len());
@@ -259,7 +344,7 @@ impl FontLibrary {
                     merged.extend_from_slice(&run.features);
 
                     self.shape_piece(
-                        shaped, text, piece, origin, run.font, size, run.number, &merged,
+                        shaped, text, piece, origin, run.font, size, run.number, &merged, bidi,
                     )?
                 }
             }
@@ -272,6 +357,32 @@ impl FontLibrary {
         });
 
         Some(())
+    }
+}
+
+/// Reverses the order of clusters in `glyphs` while keeping glyphs that belong to the same cluster
+/// in their existing visual order.
+fn reverse_clusters(glyphs: &mut [ShapedGlyph]) {
+    if glyphs.len() <= 1 {
+        return;
+    }
+
+    glyphs.reverse();
+
+    let mut start = 0;
+    while start < glyphs.len() {
+        let cluster = glyphs[start].cluster;
+        let mut end = start + 1;
+
+        while end < glyphs.len() && glyphs[end].cluster == cluster {
+            end += 1;
+        }
+
+        if end - start > 1 {
+            glyphs[start..end].reverse();
+        }
+
+        start = end;
     }
 }
 

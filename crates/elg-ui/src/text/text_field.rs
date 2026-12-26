@@ -7,6 +7,7 @@ use crate::environment::EnvironmentValues;
 use crate::environment::clipboard::ClipboardKey;
 use crate::environment::environment_ext::EnvironmentExt;
 use crate::environment::prop::{IntoProp, Prop};
+use crate::environment::system::{DynamicTypeScaleKey, LayoutDirectionKey, sanitize_text_scale};
 use crate::events::callback;
 use crate::events::event_element::DisabledKey;
 use crate::events::focus::{FocusKey, FocusManager};
@@ -760,7 +761,16 @@ impl ViewNode for Editor {
         context.bind_as(
             id,
             "font",
-            Prop::from_environment(|environment| environment.get::<FontKey>()),
+            Prop::from_environment(|environment| {
+                let mut font = environment.get::<FontKey>();
+                let scale = sanitize_text_scale(environment.get::<DynamicTypeScaleKey>());
+                if (scale - 1.0).abs() > f32::EPSILON {
+                    let scaled = font.size() * scale;
+                    font = font.with_size(scaled);
+                }
+
+                font
+            }),
             |element: &mut EditorElement, font| {
                 let mut state = element.state.borrow_mut();
 
@@ -769,6 +779,23 @@ impl ViewNode for Editor {
                 }
 
                 state.font = font;
+
+                Change::Layout
+            },
+        );
+
+        context.bind_as(
+            id,
+            "layout_direction",
+            Prop::from_environment(|environment| environment.get::<LayoutDirectionKey>()),
+            |element: &mut EditorElement, direction| {
+                let mut state = element.state.borrow_mut();
+
+                if state.layout_direction == direction {
+                    return Change::None;
+                }
+
+                state.layout_direction = direction;
 
                 Change::Layout
             },
@@ -959,7 +986,21 @@ impl ViewNode for Editor {
         let mut ok = context.rebind::<EditorElement, crate::text::font::Font>(
             id,
             "font",
-            Prop::from_environment(|environment| environment.get::<FontKey>()),
+            Prop::from_environment(|environment| {
+                let mut font = environment.get::<FontKey>();
+                let scale = sanitize_text_scale(environment.get::<DynamicTypeScaleKey>());
+                if (scale - 1.0).abs() > f32::EPSILON {
+                    let scaled = font.size() * scale;
+                    font = font.with_size(scaled);
+                }
+
+                font
+            }),
+        );
+        ok &= context.rebind::<EditorElement, elg_geometry::LayoutDirection>(
+            id,
+            "layout_direction",
+            Prop::from_environment(|environment| environment.get::<LayoutDirectionKey>()),
         );
         ok &= context.rebind::<EditorElement, FieldColors>(
             id,

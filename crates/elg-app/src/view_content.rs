@@ -2,17 +2,18 @@
 
 use crate::window::{Built, FrameRequest, WindowContent, WindowHandle};
 use crate::{AppEvents, AppHandle, AppKey};
+use elg_animation::ReducedMotionScope;
 use elg_core::seconds_now;
-use elg_geometry::Size;
+use elg_geometry::{SafeAreaInsets, Size};
 use elg_platform::{Cursor, InputEvent, TitleBar};
 use elg_reactive::{State, flush_effects, without_scope};
 use elg_ui::{
-    ClipboardBackend, ClipboardHandle, ClipboardKey, ColorSchemeKey, DisabledKey, ElementId,
-    EnvironmentExt, EnvironmentValues, EventDispatcher, FewerEffectsKey, FloatingLayer, FocusKey,
-    FocusManager, Fonts, FontsKey, IntoView, KeyEvent, KeyKind, KeyTaken, KeyboardShortcut,
-    MenuBar, MenuBarKey, MenuRequest, Mount, OpenedFromKey, PointerStyle, PopupHostKey,
-    TextInputState, ThemeColor, TreeRef, View, WindowHost, WindowKey, WindowRef, build_frame,
-    window_layer,
+    ClipboardBackend, ClipboardHandle, ClipboardKey, ColorSchemeKey, DisabledKey,
+    DynamicTypeScaleKey, ElementId, EnvironmentExt, EnvironmentValues, EventDispatcher,
+    FewerEffectsKey, FloatingLayer, FocusKey, FocusManager, Fonts, FontsKey, IntoView, KeyEvent,
+    KeyKind, KeyTaken, KeyboardShortcut, MenuBar, MenuBarKey, MenuRequest, Mount, OpenedFromKey,
+    PointerStyle, PopupHostKey, ReducedMotionKey, SafeAreaInsetsKey, TextInputState, ThemeColor,
+    TreeRef, View, WindowHost, WindowKey, WindowRef, build_frame, window_layer,
 };
 use std::rc::Rc;
 
@@ -40,6 +41,12 @@ pub struct ViewContent {
     /// The colour scheme of the window: the system's where it says, which views read as
     /// `ColorSchemeKey` unless they are given another.
     color_scheme: State<elg_ui::ColorScheme>,
+    /// Whether reduced motion is active for this window (`ReducedMotionKey`).
+    reduced_motion: State<bool>,
+    /// The system's dynamic accessibility text scale (`DynamicTypeScaleKey`).
+    text_scale: State<f32>,
+    /// The window's physical safe-area insets in logical points (`SafeAreaInsetsKey`).
+    safe_area_insets: State<SafeAreaInsets>,
     /// The menu bar of the app, and what ends its run.
     menu_bar: Option<(MenuBar, AppHandle)>,
     /// The menu bar is drawn at the top of the window: the system shows none.
@@ -171,6 +178,9 @@ impl Drop for ViewContent {
     fn drop(&mut self) {
         self.fewer_effects.dispose();
         self.color_scheme.dispose();
+        self.reduced_motion.dispose();
+        self.text_scale.dispose();
+        self.safe_area_insets.dispose();
 
         #[cfg(feature = "hotreload")]
         if let Some(patching) = &mut self.patching {
@@ -188,8 +198,14 @@ impl ViewContent {
         let mut environment = EnvironmentValues::new();
 
         let color_scheme = without_scope(|| State::new(elg_ui::ColorScheme::Light));
+        let reduced_motion = without_scope(|| State::new(false));
+        let text_scale = without_scope(|| State::new(1.0_f32));
+        let safe_area_insets = without_scope(|| State::new(SafeAreaInsets::ZERO));
 
         environment.set::<ColorSchemeKey>(color_scheme);
+        environment.set::<ReducedMotionKey>(reduced_motion);
+        environment.set::<DynamicTypeScaleKey>(text_scale);
+        environment.set::<SafeAreaInsetsKey>(safe_area_insets);
 
         Self {
             view,
@@ -203,6 +219,9 @@ impl ViewContent {
             clipboard: ClipboardHandle::new(),
             fewer_effects: without_scope(|| State::new(false)),
             color_scheme,
+            reduced_motion,
+            text_scale,
+            safe_area_insets,
             menu_bar: None,
             menu_bar_drawn: false,
             app_events: AppEvents::default(),
@@ -551,6 +570,22 @@ impl WindowContent for ViewContent {
             flush_effects();
         }
 
+        if self.reduced_motion.peek() != request.reduced_motion {
+            self.reduced_motion.set(request.reduced_motion);
+            flush_effects();
+        }
+
+        if self.text_scale.peek().to_bits() != request.text_scale.to_bits() {
+            self.text_scale.set(request.text_scale);
+            flush_effects();
+        }
+
+        let safe_area = request.safe_area_insets.sanitized();
+        if self.safe_area_insets.peek() != safe_area {
+            self.safe_area_insets.set(safe_area);
+            flush_effects();
+        }
+
         // Images are not decoded larger than the device takes.
         if let Some(side) = request.max_texture_side {
             elg_ui::set_max_texture_side(side);
@@ -570,6 +605,7 @@ impl WindowContent for ViewContent {
             self.environment.color(ThemeColor::Background)
         };
         let size = Size::new(request.size.width, request.size.height);
+        let _reduced_motion = ReducedMotionScope::new(self.reduced_motion.peek());
         let frame = build_frame(&self.tree, root, size, request.scale, background);
 
         // Making the frame is what changed things to show: it needs no frame of its own.

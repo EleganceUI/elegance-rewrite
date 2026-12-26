@@ -208,6 +208,12 @@ pub struct FrameRequest {
     /// Whether the system is set to its dark colour scheme, where it says (content that follows the
     /// system is drawn in it).
     pub dark_mode: Option<bool>,
+    /// Whether the operating system or browser prefers reduced motion.
+    pub reduced_motion: bool,
+    /// Dynamic accessibility text scale factor reported by the system (`1.0` is default).
+    pub text_scale: f32,
+    /// Physical safe-area insets of the window in logical points.
+    pub safe_area_insets: elg_geometry::SafeAreaInsets,
     /// The largest side of an image that the device takes, once there is a device.
     pub max_texture_side: Option<u32>,
     /// Whether the window shows what is behind it where nothing is drawn: it was asked to be

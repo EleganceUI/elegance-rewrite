@@ -7,7 +7,7 @@
 use crate::environment::prop::{Number, Prop};
 use crate::layout::container::{ContainerLayout, container};
 use crate::layout::modifiers::{LayoutChild, LayoutModifier};
-use crate::layout::{DEFAULT_STACK_SPACING, Layout, aligned_position};
+use crate::layout::{DEFAULT_STACK_SPACING, Layout, aligned_position_in};
 use crate::stacks::grid::{GridItem, GridTrack, grid_tracks_length, resolve_grid_tracks};
 use crate::view::foreach::ForEach;
 use crate::view::{IntoView, View};
@@ -312,8 +312,13 @@ fn place_in(layout: &mut Layout<'_>, child: &LayoutChild, cell: Rect, alignment:
         height: Some(cell.height),
     };
     let size = child.size_that_fits(layout, offer);
+    let direction = layout.layout_direction();
 
-    child.place(layout, aligned_position(cell, size, alignment), offer);
+    child.place(
+        layout,
+        aligned_position_in(cell, size, alignment, direction),
+        offer,
+    );
 }
 
 macro_rules! line_grid {

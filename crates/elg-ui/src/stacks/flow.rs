@@ -155,10 +155,16 @@ fn flow_place(layout: &mut Layout<'_>, spec: FlowSpec, bounds: Rect, children: &
         Some(available_main),
         children,
     );
+    let rtl_horizontal = spec.axis == Axis::Horizontal && layout.layout_direction().is_rtl();
     let mut cross_cursor = 0.0_f32;
 
     for line in &plan.lines {
-        let mut main_cursor = spec.line_fraction * (available_main - line.main_len).max(0.0);
+        let slack = (available_main - line.main_len).max(0.0);
+        let mut main_cursor = if rtl_horizontal {
+            spec.line_fraction * slack + line.main_len
+        } else {
+            spec.line_fraction * slack
+        };
 
         for (child, &(size, child_proposal)) in children[line.start..line.end]
             .iter()
@@ -169,13 +175,22 @@ fn flow_place(layout: &mut Layout<'_>, spec: FlowSpec, bounds: Rect, children: &
             let item_cross =
                 cross_cursor + spec.item_fraction * (line.cross_len - child_cross).max(0.0);
 
-            let origin = match spec.axis {
-                Axis::Horizontal => Point::new(bounds.x + main_cursor, bounds.y + item_cross),
-                Axis::Vertical => Point::new(bounds.x + item_cross, bounds.y + main_cursor),
+            let origin = if rtl_horizontal {
+                main_cursor -= child_main;
+                Point::new(bounds.x + main_cursor, bounds.y + item_cross)
+            } else {
+                match spec.axis {
+                    Axis::Horizontal => Point::new(bounds.x + main_cursor, bounds.y + item_cross),
+                    Axis::Vertical => Point::new(bounds.x + item_cross, bounds.y + main_cursor),
+                }
             };
 
             child.place(layout, origin, child_proposal);
-            main_cursor += child_main + plan.gap;
+            if rtl_horizontal {
+                main_cursor -= plan.gap;
+            } else {
+                main_cursor += child_main + plan.gap;
+            }
         }
 
         cross_cursor += line.cross_len + plan.line_gap;
@@ -249,6 +264,8 @@ impl ContainerLayout for HFlowLayout {
         _proposal: ProposedSize,
         children: &[LayoutChild],
     ) {
+        let line_fraction = self.line_alignment.fraction_in(layout.layout_direction());
+
         flow_place(
             layout,
             FlowSpec {
@@ -256,7 +273,7 @@ impl ContainerLayout for HFlowLayout {
                 spacing: self.spacing,
                 line_spacing: self.line_spacing,
                 item_fraction: vertical_fraction(self.alignment),
-                line_fraction: horizontal_fraction(self.line_alignment),
+                line_fraction,
             },
             bounds,
             children,

@@ -4,6 +4,7 @@
 //! Every distance is in points. Lines are numbered from the top; x is measured from the start of a
 //! line before alignment moves it.
 
+use crate::bidi::{BidiClass, BidiParagraph, TextDirection, reorder_line};
 use crate::styled::{self, CleanRun, Shaped};
 use crate::wrap::{BreakGlyph, FIT_TOLERANCE, LineRange, breaks_anywhere, trimmed_width, wrap};
 use crate::{FontFeature, FontId, FontLibrary, ShapedGlyph, StyledRun};
@@ -23,7 +24,22 @@ pub enum TextAlignment {
 
 impl TextAlignment {
     fn fraction(self) -> f32 {
-        match self {
+        self.fraction_in(false)
+    }
+
+    /// Resolves leading and trailing against `rtl`, returning physical-LTR `TextAlignment`
+    /// (`Leading` is left, `Trailing` is right).
+    pub const fn resolved_in(self, rtl: bool) -> Self {
+        match (self, rtl) {
+            (Self::Leading, true) => Self::Trailing,
+            (Self::Trailing, true) => Self::Leading,
+            (other, _) => other,
+        }
+    }
+
+    /// Fraction across the line width (0.0 is physical left, 1.0 is physical right) for `rtl`.
+    pub const fn fraction_in(self, rtl: bool) -> f32 {
+        match self.resolved_in(rtl) {
             Self::Leading => 0.0,
             Self::Center => 0.5,
             Self::Trailing => 1.0,
@@ -72,6 +88,8 @@ pub struct LayoutOptions {
     pub truncation_mode: TruncationMode,
     /// OpenType font features passed to shaping.
     pub features: Vec<FontFeature>,
+    /// Base paragraph direction for bidirectional text layout.
+    pub direction: TextDirection,
 }
 
 impl LayoutOptions {
@@ -89,6 +107,7 @@ impl LayoutOptions {
             tracking: 0.0,
             truncation_mode: TruncationMode::Tail,
             features: Vec::new(),
+            direction: TextDirection::Auto,
         }
     }
 }
@@ -117,6 +136,8 @@ pub struct LaidGlyph {
     pub run: u32,
     /// Whether it is the room of what a run stands for, and has nothing to draw.
     pub placeholder: bool,
+    /// Resolved UAX #9 bidirectional embedding level (even = LTR, odd = RTL).
+    pub bidi_level: u8,
 }
 
 /// One line of laid-out text.
@@ -153,6 +174,7 @@ pub struct TextLayout {
     line_height: f32,
     line_spacing: f32,
     text_len: usize,
+    rtl: bool,
 }
 
 type EllipsisKey = (u64, u32, u64, Vec<FontFeature>);
@@ -173,7 +195,7 @@ type Ellipsis = std::sync::Arc<(Vec<ShapedGlyph>, f32)>;
 
 /// Borrowed lookup trait so `ShapeMemo` cache hits perform zero `String` or `Vec` allocations.
 trait MemoLookup {
-    fn parts(&self) -> (FontId, u32, u64, u32, &[FontFeature], &str);
+    fn parts(&self) -> (FontId, u32, u64, u32, TextDirection, &[FontFeature], &str);
 }
 
 impl PartialEq for dyn MemoLookup + '_ {
@@ -198,6 +220,7 @@ struct MemoKey {
     size: u32,
     epoch: u64,
     tracking: u32,
+    direction: TextDirection,
     features: Vec<FontFeature>,
     text: String,
 }
@@ -207,17 +230,19 @@ struct MemoKeyRef<'a> {
     size: u32,
     epoch: u64,
     tracking: u32,
+    direction: TextDirection,
     features: &'a [FontFeature],
     text: &'a str,
 }
 
 impl MemoLookup for MemoKey {
-    fn parts(&self) -> (FontId, u32, u64, u32, &[FontFeature], &str) {
+    fn parts(&self) -> (FontId, u32, u64, u32, TextDirection, &[FontFeature], &str) {
         (
             self.font,
             self.size,
             self.epoch,
             self.tracking,
+            self.direction,
             &self.features,
             &self.text,
         )
@@ -225,12 +250,13 @@ impl MemoLookup for MemoKey {
 }
 
 impl MemoLookup for MemoKeyRef<'_> {
-    fn parts(&self) -> (FontId, u32, u64, u32, &[FontFeature], &str) {
+    fn parts(&self) -> (FontId, u32, u64, u32, TextDirection, &[FontFeature], &str) {
         (
             self.font,
             self.size,
             self.epoch,
             self.tracking,
+            self.direction,
             self.features,
             self.text,
         )
@@ -247,6 +273,9 @@ impl<'a> std::borrow::Borrow<dyn MemoLookup + 'a> for MemoKey {
 struct KeptParagraph {
     glyphs: Vec<ShapedGlyph>,
     breaks: Vec<BreakGlyph>,
+    base_level: u8,
+    levels: Vec<u8>,
+    classes: Vec<BidiClass>,
 }
 
 /// Most glyphs the paragraphs of the memo hold, about 40 bytes each with their breaks: 40 MB. A window of
@@ -287,6 +316,9 @@ enum ParagraphData {
         runs: Vec<u32>,
         placeholders: Vec<bool>,
         breaks: Vec<BreakGlyph>,
+        base_level: u8,
+        levels: Vec<u8>,
+        classes: Vec<BidiClass>,
     },
 }
 
@@ -302,6 +334,27 @@ impl ParagraphData {
         match self {
             Self::Kept(kept) => &kept.breaks,
             Self::Owned { breaks, .. } => breaks,
+        }
+    }
+
+    fn base_level(&self) -> u8 {
+        match self {
+            Self::Kept(kept) => kept.base_level,
+            Self::Owned { base_level, .. } => *base_level,
+        }
+    }
+
+    fn levels(&self) -> &[u8] {
+        match self {
+            Self::Kept(kept) => &kept.levels,
+            Self::Owned { levels, .. } => levels,
+        }
+    }
+
+    fn classes(&self) -> &[BidiClass] {
+        match self {
+            Self::Kept(kept) => &kept.classes,
+            Self::Owned { classes, .. } => classes,
         }
     }
 
@@ -350,35 +403,94 @@ impl Paragraph {
 
     /// The glyphs `begin..end` placed along a line starting at `start_x`, adding inter-cluster
     /// tracking between visible glyphs without trailing tracking past the last visible glyph.
+    /// For bidirectional paragraphs, clusters are visually reordered per UAX #9 L1/L2.
     fn place_shifted(&self, begin: usize, end: usize, start_x: f32) -> Vec<LaidGlyph> {
         let glyphs = self.data.glyphs();
         let breaks = self.data.breaks();
+        let levels = self.data.levels();
         let last_visible = (begin..end).rev().find(|&index| !breaks[index].is_space);
+
+        if levels.is_empty() {
+            let mut x = start_x;
+            let mut placed = Vec::with_capacity(end.saturating_sub(begin));
+
+            for index in begin..end {
+                let glyph = &glyphs[index];
+                let extra = match last_visible {
+                    Some(last) if index < last => breaks[index].tracking,
+                    _ => 0.0,
+                };
+                let advance = glyph.advance + extra;
+
+                placed.push(LaidGlyph {
+                    font: glyph.font,
+                    glyph: glyph.glyph,
+                    cluster: self.start + glyph.cluster,
+                    x,
+                    x_offset: glyph.x_offset,
+                    y_offset: glyph.y_offset,
+                    advance,
+                    is_space: breaks[index].is_space,
+                    run: self.data.run_at(index),
+                    placeholder: self.data.placeholder_at(index),
+                    bidi_level: 0,
+                });
+
+                x += advance;
+            }
+
+            return placed;
+        }
+
+        // Group logical glyphs into atomic clusters so multi-glyph clusters (for example base +
+        // diacritic) keep their intra-cluster visual order while clusters reorder per UAX #9 L1/L2.
+        let classes = self.data.classes();
+        let mut clusters: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut items: Vec<(BidiClass, u8)> = Vec::new();
+        let mut i = begin;
+
+        while i < end {
+            let cluster = glyphs[i].cluster;
+            let level = levels[i];
+            let class = classes[i];
+            let start = i;
+            i += 1;
+            while i < end && glyphs[i].cluster == cluster && levels[i] == level {
+                i += 1;
+            }
+            clusters.push(start..i);
+            items.push((class, level));
+        }
+
+        let ordered = reorder_line(&items, self.data.base_level());
         let mut x = start_x;
         let mut placed = Vec::with_capacity(end.saturating_sub(begin));
 
-        for index in begin..end {
-            let glyph = &glyphs[index];
-            let extra = match last_visible {
-                Some(last) if index < last => breaks[index].tracking,
-                _ => 0.0,
-            };
-            let advance = glyph.advance + extra;
+        for (cluster_idx, visual_level) in ordered {
+            for index in clusters[cluster_idx].clone() {
+                let glyph = &glyphs[index];
+                let extra = match last_visible {
+                    Some(last) if index < last => breaks[index].tracking,
+                    _ => 0.0,
+                };
+                let advance = glyph.advance + extra;
 
-            placed.push(LaidGlyph {
-                font: glyph.font,
-                glyph: glyph.glyph,
-                cluster: self.start + glyph.cluster,
-                x,
-                x_offset: glyph.x_offset,
-                y_offset: glyph.y_offset,
-                advance,
-                is_space: breaks[index].is_space,
-                run: self.data.run_at(index),
-                placeholder: self.data.placeholder_at(index),
-            });
+                placed.push(LaidGlyph {
+                    font: glyph.font,
+                    glyph: glyph.glyph,
+                    cluster: self.start + glyph.cluster,
+                    x,
+                    x_offset: glyph.x_offset,
+                    y_offset: glyph.y_offset,
+                    advance,
+                    is_space: breaks[index].is_space,
+                    run: self.data.run_at(index),
+                    placeholder: self.data.placeholder_at(index),
+                    bidi_level: visual_level,
+                });
 
-            x += advance;
+                x += advance;
+            }
         }
 
         placed
@@ -510,11 +622,15 @@ impl FontLibrary {
                 font: options.font,
                 size,
                 tracking,
+                direction: options.direction,
                 features: &options.features,
                 cache,
             },
             max_width,
         )?;
+        let rtl = paragraphs
+            .first()
+            .is_some_and(|paragraph| paragraph.data.base_level() % 2 == 1);
         let max_lines = allowed_lines(options, line_height, line_spacing);
         let total: usize = paragraphs.iter().map(|p| p.lines.len()).sum();
 
@@ -544,6 +660,7 @@ impl FontLibrary {
             line_height,
             line_spacing,
             text_len: text.len(),
+            rtl,
         })
     }
 
@@ -572,6 +689,7 @@ impl FontLibrary {
             font,
             size,
             tracking,
+            direction,
             features,
             cache,
         } = params;
@@ -584,6 +702,7 @@ impl FontLibrary {
                 size: size_bits,
                 epoch,
                 tracking: tracking_bits,
+                direction,
                 features,
                 text: body,
             };
@@ -596,12 +715,24 @@ impl FontLibrary {
 
         elg_core::elg_zone!("text shaping (not kept)");
 
+        let bidi = BidiParagraph::analyze(body, direction);
+        let base_level = bidi.base_level;
         let Shaped {
             glyphs,
             runs: glyph_runs,
             placeholders,
+            levels,
+            classes,
             pieces,
-        } = self.shape_paragraph(text, start..start + body.len(), runs, font, size, features)?;
+        } = self.shape_paragraph(
+            text,
+            start..start + body.len(),
+            runs,
+            font,
+            size,
+            features,
+            &bidi,
+        )?;
         let mut breaks = break_glyphs(body, &glyphs, &placeholders, tracking);
 
         styled::mark_breaks(&mut breaks, &pieces);
@@ -611,7 +742,13 @@ impl FontLibrary {
             && glyph_runs.iter().all(|run| *run == 0)
             && placeholders.iter().all(|placeholder| !placeholder)
         {
-            let kept = std::sync::Arc::new(KeptParagraph { glyphs, breaks });
+            let kept = std::sync::Arc::new(KeptParagraph {
+                glyphs,
+                breaks,
+                base_level,
+                levels,
+                classes,
+            });
             let weight = kept.glyphs.len().max(1);
 
             if let Ok(mut entries) = self.shaping.entries.lock() {
@@ -652,6 +789,7 @@ impl FontLibrary {
                     size: size_bits,
                     epoch,
                     tracking: tracking_bits,
+                    direction,
                     features: features.to_vec(),
                     text: body.to_owned(),
                 };
@@ -666,6 +804,9 @@ impl FontLibrary {
             runs: glyph_runs,
             placeholders,
             breaks,
+            base_level,
+            levels,
+            classes,
         })
     }
 
@@ -1218,6 +1359,7 @@ fn place_ellipsis(ellipsis: &[ShapedGlyph], start_x: f32, end_byte: usize) -> Ve
             is_space: false,
             run: 0,
             placeholder: false,
+            bidi_level: 0,
         });
 
         x += glyph.advance;
@@ -1278,18 +1420,14 @@ fn cluster_sub_stops(text: &str, start: usize, end: usize) -> Vec<usize> {
 }
 
 /// One stop per cluster start (subdividing multi-character ligatures proportionally), and one at
-/// the end of every line, ordered by logical byte offset within each line (handling both LTR
-/// ascending and RTL descending glyph clusters).
+/// the end of every line, ordered by logical byte offset within each line (handling LTR, RTL,
+/// and mixed bidirectional runs).
 fn caret_stops(lines: &[Line], text: &str) -> Vec<CaretStop> {
     let text_len = text.len();
     let mut stops = Vec::new();
 
     for (index, line) in lines.iter().enumerate() {
-        let descending = match (line.glyphs.first(), line.glyphs.last()) {
-            (Some(first), Some(last)) => first.cluster > last.cluster,
-            _ => false,
-        };
-
+        let has_rtl = line.glyphs.iter().any(|g| g.bidi_level % 2 == 1);
         let line_start = stops.len();
         let line_end = line.end_byte.min(text_len);
         let ellipsis_span = line.ellipsis.first().map(|first| {
@@ -1299,28 +1437,34 @@ fn caret_stops(lines: &[Line], text: &str) -> Vec<CaretStop> {
                 .map_or(first.x, |last| last.x + last.advance);
             (first.x, end_x, first.cluster)
         });
-        let mut x = line.glyphs.first().map_or(0.0, |g| g.x);
 
-        if descending {
-            // In an RTL visual line, logical end is at the start of the line and each cluster's
-            // logical start sits at the right edge of its glyphs.
-            stops.push(CaretStop {
-                byte: line_end,
-                x,
-                line: index,
-            });
-
+        if has_rtl {
+            // Collect visual clusters with their (cluster_byte, x_left, x_right, is_rtl).
+            let mut clusters: Vec<(usize, f32, f32, bool)> = Vec::new();
             let mut i = 0;
-            let mut next_byte = line_end;
             while i < line.glyphs.len() {
                 let cluster = line.glyphs[i].cluster;
+                let rtl = line.glyphs[i].bidi_level % 2 == 1;
                 let x_left = line.glyphs[i].x;
-                x = x_left;
-                while i < line.glyphs.len() && line.glyphs[i].cluster == cluster {
-                    x += line.glyphs[i].advance;
+                let mut x_right = x_left;
+                while i < line.glyphs.len()
+                    && line.glyphs[i].cluster == cluster
+                    && (line.glyphs[i].bidi_level % 2 == 1) == rtl
+                {
+                    x_right += line.glyphs[i].advance;
                     i += 1;
                 }
-                let advance = x - x_left;
+                clusters.push((cluster, x_left, x_right, rtl));
+            }
+
+            // Sort by logical byte offset to find each cluster's byte span cleanly.
+            clusters.sort_by_key(|&(byte, ..)| byte);
+
+            for (pos, &(cluster, x_left, x_right, rtl)) in clusters.iter().enumerate() {
+                let next_byte = clusters
+                    .get(pos + 1)
+                    .map_or(line_end, |&(next, ..)| next.min(line_end));
+                let advance = x_right - x_left;
                 let sub = if next_byte > cluster {
                     cluster_sub_stops(text, cluster, next_byte)
                 } else {
@@ -1328,17 +1472,33 @@ fn caret_stops(lines: &[Line], text: &str) -> Vec<CaretStop> {
                 };
                 let count = sub.len() as f32;
                 for (part, byte) in sub.into_iter().enumerate() {
+                    let frac = part as f32 / count;
+                    let x = if rtl {
+                        x_right - advance * frac
+                    } else {
+                        x_left + advance * frac
+                    };
                     stops.push(CaretStop {
                         byte,
-                        x: x - advance * (part as f32 / count),
+                        x,
                         line: index,
                     });
                 }
-                next_byte = cluster;
             }
 
-            // Sort this line's stops into ascending logical byte order so `caret_stops`, `snapped`,
-            // and `selection_rects` always see monotonic bytes.
+            // Trailing stop at `line_end`: trailing edge of the logically last cluster on the line.
+            let end_x = clusters.last().map_or(
+                0.0,
+                |&(_, x_left, x_right, rtl)| {
+                    if rtl { x_left } else { x_right }
+                },
+            );
+            stops.push(CaretStop {
+                byte: line_end,
+                x: end_x,
+                line: index,
+            });
+
             stops[line_start..].sort_by_key(|stop| stop.byte);
             let mut write = line_start;
             for read in line_start..stops.len() {
@@ -1351,6 +1511,7 @@ fn caret_stops(lines: &[Line], text: &str) -> Vec<CaretStop> {
             }
             stops.truncate(write);
         } else {
+            let mut x = line.glyphs.first().map_or(0.0, |g| g.x);
             let mut i = 0;
             while i < line.glyphs.len() {
                 let cluster = line.glyphs[i].cluster;
@@ -1504,6 +1665,11 @@ impl TextLayout {
     /// The length of the text this layout is of.
     pub fn text_len(&self) -> usize {
         self.text_len
+    }
+
+    /// Whether the first paragraph's resolved base direction is right-to-left.
+    pub fn is_rtl(&self) -> bool {
+        self.rtl
     }
 
     /// How far line `index` is moved right by `alignment` in a frame `frame_width` wide.
@@ -1710,6 +1876,7 @@ struct ShapeParams<'a> {
     font: FontId,
     size: f32,
     tracking: f32,
+    direction: TextDirection,
     features: &'a [FontFeature],
     cache: bool,
 }
@@ -1734,5 +1901,109 @@ mod uncached_tests {
             .expect("cached layout");
         assert_eq!(uncached.width(), cached.width());
         assert_eq!(library.shaping.entries.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bidi_layout_reorders_mixed_runs_visually_and_keeps_logical_caret_stops() {
+        let (library, font, _) = crate::tests::library();
+        let text = "abc \u{05D0}\u{05D1}\u{05D2} 123";
+        let options = LayoutOptions::new(font, 16.0);
+        let layout = library.layout(text, &options).expect("mixed bidi layout");
+
+        assert!(!layout.is_rtl());
+        assert_eq!(layout.lines().len(), 1);
+
+        let glyphs = &layout.lines()[0].glyphs;
+        let clusters: Vec<usize> = glyphs.iter().map(|g| g.cluster).collect();
+
+        // "abc " (bytes 0..4), then "123" (bytes 11..14), then Hebrew "גבא" visually reversed
+        // (bytes 8, 6, 4) with the space (byte 10) at RTL level between Hebrew and numbers.
+        let pos_a = clusters.iter().position(|&c| c == 0).unwrap();
+        let pos_1 = clusters.iter().position(|&c| c == 11).unwrap();
+        let pos_alef = clusters.iter().position(|&c| c == 4).unwrap();
+        let pos_gimel = clusters.iter().position(|&c| c == 8).unwrap();
+
+        assert!(pos_a < pos_1, "LTR prefix precedes embedded digits");
+        assert!(
+            pos_1 < pos_gimel && pos_gimel < pos_alef,
+            "digits appear left of RTL Hebrew run whose characters flow right-to-left: {clusters:?}"
+        );
+
+        // Caret stops stay sorted monotonically by logical byte offset.
+        let stops = layout.caret_stops();
+        assert!(stops.windows(2).all(|w| w[0].byte <= w[1].byte));
+        assert_eq!(stops.first().unwrap().byte, 0);
+        assert_eq!(stops.last().unwrap().byte, text.len());
+    }
+
+    #[test]
+    fn bidi_layout_explicit_rtl_and_auto_detect_base_direction() {
+        let (library, font, _) = crate::tests::library();
+        let arabic = "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} Hi";
+
+        let auto_layout = library
+            .layout(arabic, &LayoutOptions::new(font, 16.0))
+            .expect("auto rtl");
+        assert!(auto_layout.is_rtl());
+
+        let clusters: Vec<usize> = auto_layout.lines()[0]
+            .glyphs
+            .iter()
+            .map(|g| g.cluster)
+            .collect();
+        let pos_h = clusters
+            .iter()
+            .position(|&c| c == arabic.find('H').unwrap())
+            .unwrap();
+        let pos_first_arabic = clusters.iter().position(|&c| c == 0).unwrap();
+        assert!(
+            pos_h < pos_first_arabic,
+            "in an RTL base paragraph, embedded LTR appears to the left of the leading RTL word"
+        );
+
+        let mut forced_rtl = LayoutOptions::new(font, 16.0);
+        forced_rtl.direction = TextDirection::RightToLeft;
+        let rtl_punct = library.layout("abc!", &forced_rtl).expect("forced rtl");
+        assert!(rtl_punct.is_rtl());
+        let punct_clusters: Vec<usize> = rtl_punct.lines()[0]
+            .glyphs
+            .iter()
+            .map(|g| g.cluster)
+            .collect();
+        assert_eq!(
+            punct_clusters[0], 3,
+            "trailing neutral punctuation moves to the visual left under forced RTL base"
+        );
+    }
+
+    #[test]
+    fn bidi_rtl_wrapping_breaks_lines_in_logical_reading_order() {
+        let (library, font, _) = crate::tests::library();
+        // Two Hebrew words: word1 at byte 0, word2 after the space.
+        let text = "\u{05E9}\u{05DC}\u{05D5}\u{05DD} \u{05E2}\u{05D5}\u{05DC}\u{05DD}";
+        let space_byte = text.find(' ').unwrap();
+        let single = library
+            .layout(text, &LayoutOptions::new(font, 16.0))
+            .expect("single line");
+        let mut wrapped_opts = LayoutOptions::new(font, 16.0);
+        wrapped_opts.max_width = Some(single.width() * 0.6);
+
+        let wrapped = library.layout(text, &wrapped_opts).expect("wrapped rtl");
+        assert_eq!(wrapped.lines().len(), 2);
+
+        // Line 0 holds the first logical word (bytes < space_byte), line 1 holds the second.
+        assert!(
+            wrapped.lines()[0]
+                .glyphs
+                .iter()
+                .filter(|g| !g.is_space)
+                .all(|g| g.cluster < space_byte)
+        );
+        assert!(
+            wrapped.lines()[1]
+                .glyphs
+                .iter()
+                .all(|g| g.cluster > space_byte)
+        );
     }
 }

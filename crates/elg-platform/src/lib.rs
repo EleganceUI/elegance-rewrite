@@ -33,8 +33,10 @@ pub use api::{
     WindowDesc, WindowId, WindowMaterial, app_item_title, apple_keys, primary_modifier,
     resize_edge_at, word_modifier,
 };
+pub use elg_geometry::SafeAreaInsets;
 pub use probe::{
-    AccentAnswer, ProcessUsage, emoji_font_candidates, fallback_font_candidates, process_usage,
+    AccentAnswer, MAX_SYSTEM_TEXT_SCALE, MIN_SYSTEM_TEXT_SCALE, ProcessUsage,
+    clamp_system_text_scale, emoji_font_candidates, fallback_font_candidates, process_usage,
     request_system_accent_color, system_font_candidates, system_font_file, warn_no_system_font,
 };
 pub use system::{

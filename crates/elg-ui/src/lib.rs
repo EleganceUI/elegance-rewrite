@@ -101,11 +101,16 @@ pub use controls::toggle::{
     AnyToggleStyle, SwitchToggleStyle, Toggle, ToggleConfiguration, ToggleExt, ToggleStyle,
     ToggleStyleKey,
 };
+pub use elg_geometry::{LayoutDirection, SafeAreaInsets};
 pub use elg_media::{FeedSender, VideoFeed};
 pub use elg_platform::PointerSource;
+pub use elg_text::TextDirection;
 pub use environment::clipboard::{ClipboardBackend, ClipboardHandle, ClipboardImage, ClipboardKey};
 pub use environment::environment_ext::{EnvironmentExt, EnvironmentModifier};
 pub use environment::prop::{IntoProp, Number, Prop};
+pub use environment::system::{
+    DynamicTypeScaleKey, LayoutDirectionKey, ReducedMotionKey, SafeAreaInsetsKey, TextScaleKey,
+};
 pub use environment::{Environment, EnvironmentKey, EnvironmentScope, EnvironmentValues};
 pub use events::dispatcher::{EventDispatcher, KeyTaken};
 pub use events::drop::{DropExt, DropOptions};
@@ -191,7 +196,7 @@ pub use layout::modifiers::{
     LayoutModifier, PaddingOptions, ViewExt,
 };
 pub use layout::size_observer::SizeObserverExt;
-pub use layout::{DEFAULT_STACK_SPACING, Layout, aligned_position};
+pub use layout::{DEFAULT_STACK_SPACING, Layout, aligned_position, aligned_position_in};
 pub use menus::menu::{
     AnyMenuStyle, ContextMenuExt, ContextMenuOptions, DefaultMenuStyle, Menu, MenuButton,
     MenuButtonOptions, MenuConfiguration, MenuItem, MenuItemConfiguration, MenuStyle, MenuStyleExt,

@@ -2,10 +2,14 @@
 //! `StyledText`.
 
 use crate::environment::prop::{IntoProp, Prop};
+use crate::environment::system::{DynamicTypeScaleKey, LayoutDirectionKey, sanitize_text_scale};
 use crate::environment::{EnvironmentKey, EnvironmentValues};
 use crate::text::font::Font;
 use crate::view::{IntoView, View};
-use elg_text::{FontFeature, FontId, LayoutOptions, TextAlignment, TextLayout, TruncationMode};
+use elg_geometry::LayoutDirection;
+use elg_text::{
+    FontFeature, FontId, LayoutOptions, TextAlignment, TextDirection, TextLayout, TruncationMode,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -223,6 +227,19 @@ pub trait TextExt: IntoView + Sized {
 
         self.environment::<StrikethroughKey>(strikethrough)
     }
+
+    /// Scales font sizes of `Text`, `StyledText`, and `TextField` views in this subtree by
+    /// `scale` (defaults to `1.0`).
+    fn dynamic_type_scale(self, scale: impl IntoProp<f32>) -> View {
+        use crate::environment::environment_ext::EnvironmentExt;
+
+        self.environment::<DynamicTypeScaleKey>(scale)
+    }
+
+    /// Alias for [`dynamic_type_scale`](Self::dynamic_type_scale).
+    fn text_scale(self, scale: impl IntoProp<f32>) -> View {
+        self.dynamic_type_scale(scale)
+    }
 }
 
 impl<V: IntoView> TextExt for V {}
@@ -238,6 +255,7 @@ pub(crate) struct TextStyle {
     pub truncation_mode: TruncationMode,
     pub underline: bool,
     pub strikethrough: bool,
+    pub layout_direction: LayoutDirection,
 }
 
 impl Default for TextStyle {
@@ -251,11 +269,18 @@ impl Default for TextStyle {
             truncation_mode: TruncationMode::Tail,
             underline: false,
             strikethrough: false,
+            layout_direction: LayoutDirection::LeftToRight,
         }
     }
 }
 
 impl TextStyle {
+    /// Physical-LTR alignment resolved for `self.layout_direction` (`Leading` flips to right in
+    /// RTL, `Trailing` flips to left).
+    pub(crate) fn visual_alignment(&self) -> TextAlignment {
+        self.alignment.resolved_in(self.layout_direction.is_rtl())
+    }
+
     /// Applies these typography settings and `font`'s OpenType features onto `options`.
     pub(crate) fn apply(&self, font: &Font, options: &mut LayoutOptions) {
         options.line_limit = (self.line_limit > 0).then_some(self.line_limit);
@@ -277,6 +302,11 @@ impl TextStyle {
         options.tracking = self.tracking;
         options.truncation_mode = self.truncation_mode;
         options.features = font.font_features().to_vec();
+        options.direction = if self.layout_direction.is_rtl() {
+            TextDirection::RightToLeft
+        } else {
+            TextDirection::Auto
+        };
     }
 
     /// Returns whether two styles produce different layouts (as opposed to paint-only differences
@@ -298,6 +328,7 @@ impl TextStyle {
             line_height,
             tracking: canonical_bits(self.tracking),
             truncation_mode: self.truncation_mode,
+            layout_direction: self.layout_direction,
         }
     }
 }
@@ -310,6 +341,7 @@ pub(crate) struct LayoutStyleKey {
     line_height: (u8, u32),
     tracking: u32,
     truncation_mode: TruncationMode,
+    layout_direction: LayoutDirection,
 }
 
 fn canonical_bits(value: f32) -> u32 {
@@ -372,6 +404,7 @@ impl TextStyleOverrides {
                 Some(p) => p.get(environment),
                 None => environment.get::<StrikethroughKey>(),
             },
+            layout_direction: environment.get::<LayoutDirectionKey>(),
         })
     }
 }
@@ -413,6 +446,14 @@ impl FontOverrides {
 
             for prop in &own.features {
                 font = font.features(prop.get(environment));
+            }
+
+            if !font.family().starts_with("elg.icons.") {
+                let scale = sanitize_text_scale(environment.get::<DynamicTypeScaleKey>());
+                if (scale - 1.0).abs() > f32::EPSILON {
+                    let scaled = font.size() * scale;
+                    font = font.with_size(scaled);
+                }
             }
 
             font

@@ -1,6 +1,6 @@
 //! DOM event listeners and input/drop/composition dispatch for [`super::WebWindow`].
 
-use super::{State, prefers_dark};
+use super::{State, prefers_dark, prefers_reduced_motion};
 use crate::translate::key_events;
 use crate::web::browser::dom;
 use crate::web::browser::drops;
@@ -431,8 +431,9 @@ impl State {
         let window = dom::window()?;
         let window: &EventTarget = window.as_ref();
 
-        on!(window, "resize", true, |_s, _e: web_sys::Event| {
-            request_turn()
+        on!(window, "resize", true, |s, _e: web_sys::Event| {
+            s.refresh_environment_metrics();
+            request_turn();
         });
         on!(window, "hashchange", true, |s, _e: web_sys::Event| {
             if let Ok(win) = dom::window()
@@ -472,6 +473,18 @@ impl State {
                 s.shared.push(Event::DarkModeChanged {
                     window: s.id,
                     dark: prefers_dark().is_some_and(|query| query.matches()),
+                });
+            });
+        }
+
+        // The user's reduced-motion preference changes while the page is open.
+        if let Some(query) = prefers_reduced_motion() {
+            let target: &EventTarget = query.as_ref();
+
+            on!(target, "change", true, |s, _e: web_sys::Event| {
+                s.shared.push(Event::ReducedMotionChanged {
+                    window: s.id,
+                    reduced: prefers_reduced_motion().is_some_and(|query| query.matches()),
                 });
             });
         }

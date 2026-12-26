@@ -149,7 +149,20 @@ impl FontLibrary {
         size: f32,
         features: &[FontFeature],
     ) -> Option<ShapedRun> {
-        let mut run = self.shape_with_features(font, text, size, features)?;
+        self.shape_with_fallback_and_direction(font, text, size, None, features)
+    }
+
+    /// Shapes `text` in `font` with an explicit `direction` and OpenType `features`, falling back
+    /// to registered fallback fonts for missing glyphs.
+    pub(crate) fn shape_with_fallback_and_direction(
+        &self,
+        font: FontId,
+        text: &str,
+        size: f32,
+        direction: Option<rustybuzz::Direction>,
+        features: &[FontFeature],
+    ) -> Option<ShapedRun> {
+        let mut run = self.shape_with_direction(font, text, size, direction, features)?;
         let has_chain = !self.fallbacks.chain.is_empty() || !self.fallbacks.emoji.is_empty();
 
         if !has_chain || self.fallbacks.icons.contains(&font) {
@@ -162,7 +175,7 @@ impl FontLibrary {
             return Some(run);
         }
 
-        run.glyphs = self.spliced(text, size, &run.glyphs, &ranges, features);
+        run.glyphs = self.spliced(text, size, &run.glyphs, &ranges, direction, features);
 
         Some(run)
     }
@@ -227,6 +240,7 @@ impl FontLibrary {
         size: f32,
         glyphs: &[ShapedGlyph],
         ranges: &[Range<usize>],
+        direction: Option<rustybuzz::Direction>,
         features: &[FontFeature],
     ) -> Vec<ShapedGlyph> {
         let in_range = |cluster: usize| {
@@ -263,10 +277,14 @@ impl FontLibrary {
             }
 
             let own = &by_range[index];
-            let descending = own
-                .last()
-                .zip(own.first())
-                .is_some_and(|(last, first)| last.cluster < first.cluster);
+            let descending = match direction {
+                Some(rustybuzz::Direction::RightToLeft) => true,
+                Some(rustybuzz::Direction::LeftToRight) => false,
+                _ => own
+                    .last()
+                    .zip(own.first())
+                    .is_some_and(|(last, first)| last.cluster < first.cluster),
+            };
 
             out.extend(self.replacement(text, size, &ranges[index], own, descending, features));
         }
@@ -292,7 +310,11 @@ impl FontLibrary {
         if descending {
             pieces.reverse();
         }
-        let direction = descending.then_some(rustybuzz::Direction::RightToLeft);
+        let direction = Some(if descending {
+            rustybuzz::Direction::RightToLeft
+        } else {
+            rustybuzz::Direction::LeftToRight
+        });
         let mut glyphs = Vec::new();
         let mut own_cursor = 0;
 

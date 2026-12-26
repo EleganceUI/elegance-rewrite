@@ -83,6 +83,9 @@ impl EnvironmentValues {
         environment.set::<crate::window::window_host::WindowKey>(
             crate::window::window_host::WindowRef::none(),
         );
+        environment.set::<crate::environment::system::SafeAreaInsetsKey>(
+            elg_geometry::SafeAreaInsets::ZERO,
+        );
 
         environment
     }

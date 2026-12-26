@@ -614,6 +614,7 @@ fn set_items(
 
     let mut seen: HashSet<ItemKey> = HashSet::with_capacity(items.len());
     let mut next: Vec<Child> = Vec::with_capacity(items.len());
+    let mut newly_mounted: Vec<ElementId> = Vec::new();
 
     for item in &items {
         let first = seen.insert(item.key.clone());
@@ -655,7 +656,7 @@ fn set_items(
         if let Some(body) = made {
             let child = mount(context, item, body, if first { 0 } else { 1 });
 
-            tree.transition_in(child.element, animation.as_deref());
+            newly_mounted.push(child.element);
             next.push(child);
         }
     }
@@ -672,6 +673,10 @@ fn set_items(
     for child in &next {
         // New children are put under the holder; kept ones already are.
         tree.attach(holder, child.element);
+    }
+
+    for element in newly_mounted {
+        tree.transition_in(element, animation.as_deref());
     }
 
     tree.set_child_order(holder, &order);

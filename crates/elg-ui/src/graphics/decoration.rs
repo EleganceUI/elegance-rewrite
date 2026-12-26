@@ -5,7 +5,7 @@ use crate::environment::prop::Number;
 use crate::environment::prop::{IntoProp, Prop};
 use crate::graphics::paint::{DisplayList, draw_bounds};
 use crate::graphics::shapes::{IntoShape, Shape};
-use crate::layout::{Layout, aligned_position};
+use crate::layout::{Layout, aligned_position_in};
 use crate::tree::{ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_geometry::{Alignment, Point, ProposedSize, Rect, Size};
@@ -83,10 +83,11 @@ impl ElementKind for DecorationElement {
             height: Some(bounds.height),
         };
         let size = layout.size_that_fits(decoration, offer);
+        let direction = layout.layout_direction();
 
         layout.place(
             decoration,
-            aligned_position(bounds, size, self.alignment),
+            aligned_position_in(bounds, size, self.alignment, direction),
             offer,
         );
     }

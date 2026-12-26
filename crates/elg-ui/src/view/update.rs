@@ -186,6 +186,7 @@ fn follow_value<K: ElementKind, T: 'static>(
         .then(|| current_animation().or_else(|| tree.implicit_animation_of(id)))
         .flatten()
         .filter(|_| !starting);
+    let animation = tree.effective_animation(id, animation);
 
     tree.update_kind::<K>(id, |kind| {
         (binding.apply)(kind, value, animation.as_deref())

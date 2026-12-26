@@ -1,10 +1,12 @@
 //! What the frame of a window is, as winit is asked for it, together with window background
 //! colour, system colour scheme, and macOS traffic-light controls.
 
+pub(in crate::windowing) mod a11y_prefs;
 pub(in crate::windowing) mod background;
 pub(in crate::windowing) mod color_scheme;
 pub(in crate::windowing) mod controls;
 pub(in crate::windowing) mod moving;
+pub(in crate::windowing) mod safe_area;
 
 use crate::{TitleBar, WindowDesc};
 use winit::window::WindowAttributes;

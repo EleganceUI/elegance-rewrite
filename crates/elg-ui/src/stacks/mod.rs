@@ -8,11 +8,12 @@ pub(crate) mod lazy;
 use crate::environment::prop::Number;
 use crate::layout::container::{ContainerLayout, container};
 use crate::layout::modifiers::LayoutChild;
-use crate::layout::{DEFAULT_STACK_SPACING, Layout, aligned_position};
+use crate::layout::{DEFAULT_STACK_SPACING, Layout, aligned_position, aligned_position_in};
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_geometry::{
-    Alignment, Axis, HorizontalAlignment, Point, ProposedSize, Rect, Size, VerticalAlignment,
+    Alignment, Axis, HorizontalAlignment, LayoutDirection, Point, ProposedSize, Rect, Size,
+    VerticalAlignment,
 };
 
 fn main_of(size: Size, axis: Axis) -> f32 {
@@ -278,17 +279,28 @@ fn stack_place(
     let distributed = distribute(layout, axis, proposal, children, total_gap);
 
     let horizontal = axis == Axis::Horizontal;
+    let rtl = horizontal && layout.layout_direction().is_rtl();
     let cross_origin = if horizontal { bounds.y } else { bounds.x };
     let cross_extent = if horizontal {
         bounds.height
     } else {
         bounds.width
     };
-    let mut cursor = if horizontal { bounds.x } else { bounds.y };
+    let mut cursor = if rtl {
+        bounds.max_x()
+    } else if horizontal {
+        bounds.x
+    } else {
+        bounds.y
+    };
 
     for (i, (child, (size, offer))) in children.iter().zip(distributed).enumerate() {
         let cross = cross_origin + (cross_extent - cross_of(size, axis)) * cross_fraction;
-        let position = if horizontal {
+        let main_len = main_of(size, axis);
+        let position = if rtl {
+            cursor -= main_len;
+            Point::new(cursor, cross)
+        } else if horizontal {
             Point::new(cursor, cross)
         } else {
             Point::new(cross, cursor)
@@ -296,16 +308,17 @@ fn stack_place(
 
         child.place(layout, position, offer);
 
-        cursor += main_of(size, axis) + gap.get(i).copied().unwrap_or(0.0);
+        let step = gap.get(i).copied().unwrap_or(0.0);
+        if rtl {
+            cursor -= step;
+        } else {
+            cursor += main_len + step;
+        }
     }
 }
 
 fn horizontal_fraction(alignment: HorizontalAlignment) -> f32 {
-    match alignment {
-        HorizontalAlignment::Leading => 0.0,
-        HorizontalAlignment::Center => 0.5,
-        HorizontalAlignment::Trailing => 1.0,
-    }
+    alignment.fraction_in(LayoutDirection::LeftToRight)
 }
 
 fn vertical_fraction(alignment: VerticalAlignment) -> f32 {
@@ -431,11 +444,13 @@ impl ContainerLayout for VStackLayout {
         proposal: ProposedSize,
         children: &[LayoutChild],
     ) {
+        let cross_fraction = self.alignment.fraction_in(layout.layout_direction());
+
         stack_place(
             layout,
             Axis::Vertical,
             self.spacing,
-            horizontal_fraction(self.alignment),
+            cross_fraction,
             bounds,
             proposal,
             children,
@@ -549,7 +564,8 @@ impl ContainerLayout for HStackLayout {
 
             let metrics = measure_hstack_baseline(layout, self.spacing, proposal, children, last);
             let group_offset = (bounds.height - metrics.total_height) * 0.5;
-            let mut cursor = bounds.x;
+            let rtl = layout.layout_direction().is_rtl();
+            let mut cursor = if rtl { bounds.max_x() } else { bounds.x };
 
             for (i, ((child, (size, offer)), baseline)) in children
                 .iter()
@@ -558,8 +574,15 @@ impl ContainerLayout for HStackLayout {
                 .enumerate()
             {
                 let y = bounds.y + group_offset + (metrics.shared_baseline - baseline);
-                child.place(layout, Point::new(cursor, y), offer);
-                cursor += size.width + metrics.gaps.get(i).copied().unwrap_or(0.0);
+                let step = metrics.gaps.get(i).copied().unwrap_or(0.0);
+                if rtl {
+                    cursor -= size.width;
+                    child.place(layout, Point::new(cursor, y), offer);
+                    cursor -= step;
+                } else {
+                    child.place(layout, Point::new(cursor, y), offer);
+                    cursor += size.width + step;
+                }
             }
 
             return;
@@ -730,6 +753,8 @@ impl ContainerLayout for ZStackLayout {
             height: Some(sizing.size.height),
         };
 
+        let direction = layout.layout_direction();
+
         for child in children {
             let lower = sizing.mixed && child.layout_priority(layout) != sizing.top_priority;
             let child_proposal = if lower { offered } else { proposal };
@@ -737,7 +762,7 @@ impl ContainerLayout for ZStackLayout {
 
             child.place(
                 layout,
-                aligned_position(bounds, size, self.alignment),
+                aligned_position_in(bounds, size, self.alignment, direction),
                 child_proposal,
             );
         }

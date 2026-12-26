@@ -80,6 +80,12 @@ pub struct WindowLog {
     pub double_click: Cell<elg_platform::controls::DoubleClick>,
     /// Whether the system is set to its dark scheme, which the window reports, where it says.
     pub dark_mode: Cell<Option<bool>>,
+    /// Whether the system prefers reduced motion, which the window reports.
+    pub reduced_motion: Cell<bool>,
+    /// The system's dynamic accessibility text scale, which the window reports (0.0 means 1.0).
+    pub text_scale: Cell<f32>,
+    /// Physical safe-area insets reported by the window.
+    pub safe_area_insets: Cell<elg_geometry::SafeAreaInsets>,
     /// The titles the app set after the window was made, in order.
     pub titles: RefCell<Vec<String>>,
     /// How often the screen of the window refreshes, thousandths of a hertz, where a test says. A fake
@@ -160,6 +166,19 @@ impl Window for FakeWindow {
 
     fn dark_mode(&self) -> Option<bool> {
         self.log.dark_mode.get()
+    }
+
+    fn reduced_motion(&self) -> bool {
+        self.log.reduced_motion.get()
+    }
+
+    fn text_scale(&self) -> f32 {
+        let scale = self.log.text_scale.get();
+        if scale > 0.0 { scale } else { 1.0 }
+    }
+
+    fn safe_area_insets(&self) -> elg_geometry::SafeAreaInsets {
+        self.log.safe_area_insets.get()
     }
 
     fn refresh_millihertz(&self) -> Option<u32> {
@@ -300,6 +319,12 @@ pub struct Control {
     pub waits: Cell<u64>,
     /// What a window made from now on reports of the system's colour scheme.
     pub initial_dark_mode: Cell<Option<bool>>,
+    /// What a window made from now on reports of reduced motion.
+    pub initial_reduced_motion: Cell<bool>,
+    /// What a window made from now on reports of dynamic text scale (0.0 defaults to 1.0).
+    pub initial_text_scale: Cell<f32>,
+    /// What a window made from now on reports of safe-area insets.
+    pub initial_safe_area_insets: Cell<elg_geometry::SafeAreaInsets>,
     /// How often the screen of a window made from now on refreshes, thousandths of a hertz; none for
     /// the fake screen's own, which is very fast.
     pub initial_refresh_millihertz: Cell<Option<u32>>,
@@ -388,6 +413,24 @@ impl Control {
     pub fn set_dark_mode(&self, window: WindowId, dark: bool) {
         self.log(window).dark_mode.set(Some(dark));
         self.send(Event::DarkModeChanged { window, dark });
+    }
+
+    /// Changes the system reduced-motion setting for a window, and tells the app.
+    pub fn set_reduced_motion(&self, window: WindowId, reduced: bool) {
+        self.log(window).reduced_motion.set(reduced);
+        self.send(Event::ReducedMotionChanged { window, reduced });
+    }
+
+    /// Changes the system dynamic text scale for a window, and tells the app.
+    pub fn set_text_scale(&self, window: WindowId, scale: f32) {
+        self.log(window).text_scale.set(scale);
+        self.send(Event::TextScaleChanged { window, scale });
+    }
+
+    /// Changes the physical safe-area insets for a window, and tells the app.
+    pub fn set_safe_area_insets(&self, window: WindowId, insets: elg_geometry::SafeAreaInsets) {
+        self.log(window).safe_area_insets.set(insets);
+        self.send(Event::SafeAreaInsetsChanged { window, insets });
     }
 
     /// Makes a window another size, and tells the app.
@@ -634,6 +677,11 @@ impl Platform for FakePlatform {
 
         log.made_fullscreen.set(desc.fullscreen);
         log.dark_mode.set(self.control.initial_dark_mode.get());
+        log.reduced_motion
+            .set(self.control.initial_reduced_motion.get());
+        log.text_scale.set(self.control.initial_text_scale.get());
+        log.safe_area_insets
+            .set(self.control.initial_safe_area_insets.get());
         log.refresh_millihertz
             .set(self.control.initial_refresh_millihertz.get());
         log.has_frame_clock

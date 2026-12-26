@@ -28,7 +28,8 @@
 use eleganceui_macros::dots;
 use elg_animation::{Animation, KeyframeProperty, Spring, Transition};
 use elg_geometry::{
-    Alignment, Axis, Edges, FillRule, HorizontalAlignment, LineCap, LineJoin, VerticalAlignment,
+    Alignment, Axis, Edges, FillRule, HorizontalAlignment, LayoutDirection, LineCap, LineJoin,
+    VerticalAlignment,
 };
 use elg_media::PixelFormat;
 use elg_paint::{BlendMode, Color, ShapeStyle, UnitPoint};
@@ -207,6 +208,8 @@ dots! {
         ScrollAxes => ScrollAxes::Vertical,
     }
     all { Edges => Edges::ALL }
+    left_to_right { LayoutDirection => LayoutDirection::LeftToRight }
+    right_to_left { LayoutDirection => LayoutDirection::RightToLeft }
     both { ScrollAxes => ScrollAxes::Both }
     // Also a number, so a length: `.frame(max_width: .infinity)`.
     infinity { f32 => f32::INFINITY }
@@ -473,6 +476,7 @@ dots! {
         Prop<ColorScheme> => [ColorScheme],
         Prop<TextAlignment> => [TextAlignment],
         Prop<TruncationMode> => [TruncationMode],
+        Prop<LayoutDirection> => [LayoutDirection],
     }
 }
 

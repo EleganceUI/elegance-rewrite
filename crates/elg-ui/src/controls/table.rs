@@ -16,7 +16,7 @@ use crate::graphics::effects::EffectsExt;
 use crate::graphics::shapes::{Rectangle, Shape, ShapeExt};
 use crate::layout::container::{ContainerLayout, container};
 use crate::layout::modifiers::{FlexibleFrameOptions, LayoutChild, ViewExt};
-use crate::layout::{Layout, aligned_position};
+use crate::layout::{Layout, aligned_position_in};
 use crate::scroll::ScrollView;
 use crate::stacks::lazy::{LazyVStack, StackSeparators};
 use crate::stacks::{HStack, Spacer, VStack};
@@ -463,7 +463,7 @@ impl ContainerLayout for TableRowLayout {
                 HorizontalAlignment::Center => Alignment::CENTER,
                 HorizontalAlignment::Trailing => Alignment::TRAILING,
             };
-            let origin = aligned_position(cell_rect, size, align);
+            let origin = aligned_position_in(cell_rect, size, align, layout.layout_direction());
             child.place(layout, origin, cell_proposal);
             x += w;
         }

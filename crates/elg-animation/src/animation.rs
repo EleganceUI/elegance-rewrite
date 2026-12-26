@@ -13,6 +13,9 @@ enum Curve {
     Custom,
 }
 
+/// Maximum duration used when an animation is adapted for reduced motion, in seconds.
+pub const REDUCED_MOTION_DURATION: f64 = 0.12;
+
 /// A description of how a value moves from where it is to where it is going.
 ///
 /// Cloning is cheap: a custom curve is shared.
@@ -26,6 +29,7 @@ pub struct Animation {
     /// How many times it plays; negative plays forever.
     plays: i32,
     autoreverses: bool,
+    respects_reduced_motion: bool,
     custom: Option<Rc<dyn Fn(f64) -> f64>>,
 }
 
@@ -38,6 +42,7 @@ impl std::fmt::Debug for Animation {
             .field("delay", &self.delay)
             .field("plays", &self.plays)
             .field("autoreverses", &self.autoreverses)
+            .field("respects_reduced_motion", &self.respects_reduced_motion)
             .finish_non_exhaustive()
     }
 }
@@ -73,6 +78,7 @@ impl Animation {
             delay: 0.0,
             plays: 1,
             autoreverses: false,
+            respects_reduced_motion: true,
             custom: None,
         }
     }
@@ -159,6 +165,30 @@ impl Animation {
         self.plays = -1;
         self.autoreverses = autoreverses;
         self
+    }
+
+    /// Opts this animation out of automatic reduced-motion adaptation when `ignore` is true.
+    pub fn ignores_reduced_motion(mut self, ignore: bool) -> Self {
+        self.respects_reduced_motion = !ignore;
+        self
+    }
+
+    /// Whether this animation should be shortened or replaced when reduced motion is enabled.
+    pub fn respects_reduced_motion(&self) -> bool {
+        self.respects_reduced_motion
+    }
+
+    /// A subtle, shortened form of this animation for reduced-motion environments: no delay,
+    /// single play, and a gentle ease-out capped at [`REDUCED_MOTION_DURATION`]. Animations that
+    /// opted out via [`ignores_reduced_motion`](Self::ignores_reduced_motion) are returned as-is.
+    pub fn reduced(&self) -> Self {
+        if !self.respects_reduced_motion {
+            return self.clone();
+        }
+
+        let duration = self.duration.min(REDUCED_MOTION_DURATION);
+
+        Self::ease_out(duration)
     }
 
     fn apply_curve(&self, x: f64) -> f64 {
@@ -403,5 +433,20 @@ mod tests {
                 .repeat_forever(false)
                 .finished(f64::INFINITY)
         );
+    }
+
+    #[test]
+    fn reduced_shortens_curves_removes_delay_and_respects_opt_out() {
+        let slow = Animation::spring(0.8, 0.4).delay(0.5).repeat_count(3, true);
+        let adapted = slow.reduced();
+
+        assert!(slow.respects_reduced_motion());
+        assert!(!adapted.finished(0.05));
+        assert!(adapted.finished(REDUCED_MOTION_DURATION + 0.01));
+
+        let opted_out = Animation::linear(1.0).ignores_reduced_motion(true);
+        assert!(!opted_out.respects_reduced_motion());
+        assert!(!opted_out.reduced().finished(0.5));
+        assert!(opted_out.reduced().finished(1.0));
     }
 }

@@ -14,8 +14,11 @@ use elg_reactive::{
 use std::rc::Rc;
 
 pub use animated::{Animated, ImplicitAnimation, Interpolate};
-pub use animation::Animation;
-pub use clock::{LayoutAnimationScope, frame_time, layout_animation, set_frame_time};
+pub use animation::{Animation, REDUCED_MOTION_DURATION};
+pub use clock::{
+    LayoutAnimationScope, ReducedMotionScope, frame_time, layout_animation, reduced_motion_active,
+    set_frame_time,
+};
 pub use keyframes::{
     KeyframePlayback, KeyframeProperty, KeyframeSegment, KeyframeTimeline, KeyframeValues,
     PropertyTrack, ValueTimeline,

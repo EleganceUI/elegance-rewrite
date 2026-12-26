@@ -256,19 +256,18 @@ impl FloatingLayer {
 
         // With a motion it is in a transition, which brings it in.
         let element = match (&panel.motion, self.0.tree.upgrade()) {
-            (Some(motion), Some(tree)) => {
-                let wrapped = tree.with_transition(panel.element, motion.transition);
-
-                tree.transition_in(wrapped, Some(&motion.animation));
-
-                wrapped
-            }
+            (Some(motion), Some(tree)) => tree.with_transition(panel.element, motion.transition),
             _ => panel.element,
         };
 
         if let (Some(tree), Some(id)) = (self.0.tree.upgrade(), self.0.id.get()) {
             tree.attach(id, element);
+            if let Some(motion) = &panel.motion {
+                tree.transition_in(element, Some(&motion.animation));
+            }
             tree.invalidate_layout(id);
+        } else if let (Some(motion), Some(tree)) = (&panel.motion, self.0.tree.upgrade()) {
+            tree.transition_in(element, Some(&motion.animation));
         }
 
         if panel.full_window

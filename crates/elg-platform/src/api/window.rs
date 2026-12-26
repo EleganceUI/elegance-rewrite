@@ -225,6 +225,22 @@ pub trait Window {
         None
     }
 
+    /// Whether the user has enabled reduced motion in the operating system or browser.
+    fn reduced_motion(&self) -> bool {
+        false
+    }
+
+    /// The system's accessibility text scale factor for this window (1.0 is default).
+    fn text_scale(&self) -> f32 {
+        1.0
+    }
+
+    /// Physical safe-area insets of this window in logical points (for notches, rounded corners,
+    /// title bars, or system overlays).
+    fn safe_area_insets(&self) -> elg_geometry::SafeAreaInsets {
+        elg_geometry::SafeAreaInsets::ZERO
+    }
+
     /// How often the screen the window is on refreshes, in thousandths of a hertz, where the system says.
     fn refresh_millihertz(&self) -> Option<u32> {
         None

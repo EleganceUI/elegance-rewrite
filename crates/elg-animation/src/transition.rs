@@ -187,6 +187,34 @@ impl Transition {
         }
     }
 
+    /// Returns a reduced-motion equivalent of this transition: spatial motion (scaling, offsets,
+    /// or edge slides) falls back to a subtle opacity cross-fade, while [`Transition::identity`]
+    /// and pure opacity transitions stay unchanged.
+    pub fn reduced(&self) -> Self {
+        let has_motion = |effect: Effect| {
+            (effect.scale - 1.0).abs() > f32::EPSILON
+                || effect.x != 0.0
+                || effect.y != 0.0
+                || effect.edge_x != 0.0
+                || effect.edge_y != 0.0
+        };
+        let adapt = |effect: Effect| {
+            if has_motion(effect) {
+                Effect {
+                    opacity: 0.0,
+                    ..Effect::default()
+                }
+            } else {
+                effect
+            }
+        };
+
+        Self {
+            insertion: adapt(self.insertion),
+            removal: adapt(self.removal),
+        }
+    }
+
     /// The look at `progress`, 0 being fully transitioned and 1 fully in place, for a view of
     /// `size` that is being removed or inserted.
     pub fn pose(&self, progress: f32, removal: bool, size: Size) -> Pose {
@@ -262,5 +290,20 @@ mod tests {
         let anchored =
             Transition::scale(0.5, Alignment::BOTTOM_TRAILING).combined(Transition::opacity());
         assert_eq!(anchored.pose(0.0, false, SIZE).anchor_x, 1.0);
+    }
+
+    #[test]
+    fn reduced_transition_replaces_spatial_motion_with_opacity_and_keeps_identity() {
+        assert_eq!(Transition::identity().reduced(), Transition::identity());
+        assert_eq!(Transition::opacity().reduced(), Transition::opacity());
+        assert_eq!(Transition::slide().reduced(), Transition::opacity());
+        assert_eq!(
+            Transition::scale(0.5, Alignment::CENTER).reduced(),
+            Transition::opacity()
+        );
+        assert_eq!(
+            Transition::offset(20.0, 0.0).reduced(),
+            Transition::opacity()
+        );
     }
 }

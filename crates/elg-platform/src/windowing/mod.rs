@@ -82,6 +82,10 @@ enum Wake {
     /// The system's colour scheme changed, where winit does not say so (`chrome::color_scheme`): whether it is the
     /// dark one now.
     DarkMode(bool),
+    /// The system's reduced-motion preference changed (`chrome::a11y_prefs`).
+    ReducedMotion(bool),
+    /// The system's accessibility text scale factor changed (`chrome::a11y_prefs`).
+    TextScale(f32),
     /// The operating system asked the app to open one or more URLs.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     OpenUrls(Vec<String>),
