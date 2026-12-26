@@ -2,7 +2,7 @@
 
 use crate::text::font::{Font, Weight};
 use crate::view::{IntoView, View};
-use elg_paint::Color;
+use elg_paint::{Color, ShapeStyle};
 use elg_render::display::RunLook;
 use elg_text::FontFeature;
 use std::rc::Rc;
@@ -21,6 +21,8 @@ pub struct RunStyle {
     /// The family; empty is the text's own.
     pub family: String,
     pub color: Option<Color>,
+    /// Fill style override (such as a gradient); takes precedence over `color` when set.
+    pub fill: Option<ShapeStyle>,
     /// A rounded highlight behind the run.
     pub background: Option<Color>,
     pub underline: bool,
@@ -57,6 +59,14 @@ impl RunStyle {
 
     pub fn color(mut self, color: impl Into<Color>) -> Self {
         self.color = Some(color.into());
+        self.fill = None;
+
+        self
+    }
+
+    /// Sets the fill style (colour, gradient, or backdrop) of this run.
+    pub fn foreground_style(mut self, style: impl Into<ShapeStyle>) -> Self {
+        self.fill = Some(style.into());
 
         self
     }
@@ -136,7 +146,10 @@ impl RunStyle {
 
     pub(crate) fn look(&self) -> RunLook {
         RunLook {
-            color: self.color,
+            fill: self
+                .fill
+                .clone()
+                .or_else(|| self.color.map(ShapeStyle::Color)),
             background: self.background,
             underline: self.underline,
             strikethrough: self.strikethrough,

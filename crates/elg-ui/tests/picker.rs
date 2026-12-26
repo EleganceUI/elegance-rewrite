@@ -102,9 +102,18 @@ fn the_chosen_segment_is_raised_and_its_label_primary_the_others_clear_and_secon
     let labels = glyphs(&window);
 
     assert_eq!(labels.len(), 3);
-    assert!(close(labels[0].color, role(ThemeColor::Secondary)));
-    assert!(close(labels[1].color, role(ThemeColor::Primary)));
-    assert!(close(labels[2].color, role(ThemeColor::Secondary)));
+    assert!(close(
+        labels[0].solid_color().unwrap(),
+        role(ThemeColor::Secondary)
+    ));
+    assert!(close(
+        labels[1].solid_color().unwrap(),
+        role(ThemeColor::Primary)
+    ));
+    assert!(close(
+        labels[2].solid_color().unwrap(),
+        role(ThemeColor::Secondary)
+    ));
     assert!(labels.iter().all(|label| near(label.size, 13.0)));
 }
 
@@ -184,7 +193,10 @@ fn a_pressed_segment_is_the_outline_at_half_and_a_hovered_label_is_primary() {
     window.move_to(20.0, 14.0);
     window.frame();
 
-    assert!(close(glyphs(&window)[0].color, role(ThemeColor::Primary)));
+    assert!(close(
+        glyphs(&window)[0].solid_color().unwrap(),
+        role(ThemeColor::Primary)
+    ));
     assert_eq!(fill(&rects(&window)[1]), Color::CLEAR);
 
     window.down(20.0, 14.0);
@@ -216,7 +228,7 @@ fn a_disabled_picker_chooses_nothing_and_shows_every_label_tertiary_with_the_cho
     assert!(
         glyphs(&window)
             .iter()
-            .all(|label| close(label.color, role(ThemeColor::Tertiary)))
+            .all(|label| close(label.solid_color().unwrap(), role(ThemeColor::Tertiary)))
     );
     assert!(close(
         fill(&rects(&window)[2]),

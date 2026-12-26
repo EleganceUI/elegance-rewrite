@@ -93,8 +93,8 @@ fn the_spans_of_a_styler_colour_their_text_and_put_a_background_behind_it() {
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert_eq!(runs[0].glyphs.len(), 5);
     assert_eq!(runs[1].glyphs.len(), 5);
-    assert_eq!(runs[1].color, RED);
-    assert_ne!(runs[0].color, RED);
+    assert_eq!(runs[1].solid_color(), Some(RED));
+    assert_ne!(runs[0].solid_color(), Some(RED));
 
     let marked = backgrounds(&inside);
 
@@ -152,7 +152,7 @@ fn spans_that_are_outside_empty_overlapping_unsorted_or_inside_a_character_are_l
 
     // "h" in bold, "\u{e9}llo " in the regular face, "wor" in red.
     assert_eq!(runs.len(), 3, "{runs:?}");
-    assert_eq!(runs[2].color, RED);
+    assert_eq!(runs[2].solid_color(), Some(RED));
 }
 
 #[test]
@@ -233,7 +233,10 @@ fn what_an_input_method_composes_moves_the_spans_after_it_and_grows_the_one_it_i
     // "abXY" in the colour of the text, and the span, which began at the caret, after it.
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert_eq!(runs[0].glyphs.len(), 4);
-    assert_eq!((runs[1].glyphs.len(), runs[1].color), (2, RED));
+    assert_eq!(
+        (runs[1].glyphs.len(), runs[1].solid_color()),
+        (2, Some(RED))
+    );
 }
 
 /// A mention in the text of a field, which the styler shows as a label.
@@ -282,7 +285,7 @@ fn a_span_with_a_label_shows_the_label_in_the_place_of_its_text() {
     // "see now" without its spaces, and "Ada" in the colour of the span: not the four letters of
     // the markup.
     assert_eq!(counts, [6, 3], "{runs:?}");
-    assert_eq!(runs[1].color, RED);
+    assert_eq!(runs[1].solid_color(), Some(RED));
     assert_eq!(content.get(), MENTION);
 }
 
@@ -361,7 +364,7 @@ fn the_caret_after_a_label_is_drawn_right_after_it() {
     let drawn = clip(&commands(&mut window));
     let label = glyph_runs(&drawn)
         .into_iter()
-        .find(|run| run.color == RED)
+        .find(|run| run.solid_color() == Some(RED))
         .expect("the label is drawn")
         .bounds;
     let caret = drawn

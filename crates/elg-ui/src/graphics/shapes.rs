@@ -4,12 +4,12 @@ use crate::environment::prop::Number;
 use crate::environment::prop::{IntoProp, Prop};
 use crate::graphics::paint::{DisplayList, is_clear};
 use crate::layout::Layout;
-use crate::styles::theme::ForegroundKey;
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_animation::{Animated, Animation};
 use elg_geometry::{
-    CornerRadii, FillRule, Path, Point, Polyline, ProposedSize, Rect, Size, StrokeStyle,
+    BorderWidth, CornerRadii, CornerStyle, FillRule, Path, Point, Polyline, ProposedSize, Rect,
+    Size, StrokeStyle,
 };
 use elg_paint::{Color, ShapeStyle};
 use elg_render::display::{Command, PathCommand, RectCommand};
@@ -34,7 +34,7 @@ pub(crate) struct ShapePath {
 #[derive(Clone)]
 pub(crate) enum ShapeKind {
     Rectangle,
-    RoundedRectangle(CornerRadii),
+    RoundedRectangle(CornerRadii, CornerStyle),
     Capsule,
     Circle,
     Path(Rc<ShapePath>),
@@ -47,7 +47,10 @@ impl PartialEq for ShapeKind {
             (Self::Rectangle, Self::Rectangle)
             | (Self::Capsule, Self::Capsule)
             | (Self::Circle, Self::Circle) => true,
-            (Self::RoundedRectangle(one), Self::RoundedRectangle(other)) => one == other,
+            (
+                Self::RoundedRectangle(one, style_one),
+                Self::RoundedRectangle(other, style_other),
+            ) => one == other && style_one == style_other,
             (Self::Path(one), Self::Path(other)) => Rc::ptr_eq(one, other),
             _ => false,
         }
@@ -58,7 +61,7 @@ impl PartialEq for ShapeKind {
 #[derive(Clone, PartialEq)]
 pub(crate) struct ShapeStroke {
     color: Prop<Color>,
-    width: f32,
+    width: BorderWidth,
     /// On the edge; if not, inside it.
     centered: bool,
     style: StrokeStyle,
@@ -103,9 +106,29 @@ impl Shape {
         Self::rounded_rectangle_radii(CornerRadii::all(radius))
     }
 
+    /// A rectangle with continuous (squircle) rounding on every corner.
+    pub fn continuous_rounded_rectangle(radius: f32) -> Self {
+        Self::rounded_rectangle_with_style(CornerRadii::all(radius), CornerStyle::Continuous)
+    }
+
     /// A rectangle with a radius for each corner, each at most half its shorter side.
     pub fn rounded_rectangle_radii(radii: CornerRadii) -> Self {
-        Self::of(ShapeKind::RoundedRectangle(radii))
+        Self::rounded_rectangle_with_style(radii, CornerStyle::Circular)
+    }
+
+    /// A rectangle with per-corner radii and the chosen [`CornerStyle`].
+    pub fn rounded_rectangle_with_style(radii: CornerRadii, style: CornerStyle) -> Self {
+        Self::of(ShapeKind::RoundedRectangle(radii, style))
+    }
+
+    /// Chooses how a rounded rectangle's corners curve into its straight edges.
+    pub fn corner_style(mut self, style: impl Into<CornerStyle>) -> Self {
+        let style = style.into();
+        if let ShapeKind::RoundedRectangle(_, current) = &mut self.kind {
+            *current = style;
+        }
+
+        self
     }
 
     /// A rectangle with fully rounded ends along its shorter side.
@@ -163,7 +186,7 @@ impl Shape {
     pub fn stroke_styled(mut self, color: impl IntoProp<Color>, style: StrokeStyle) -> Self {
         self.stroke = Some(ShapeStroke {
             color: color.into_prop(),
-            width: style.width,
+            width: BorderWidth::Points(style.width),
             centered: true,
             style,
         });
@@ -171,16 +194,20 @@ impl Shape {
         self
     }
 
-    /// A line of `width` points inside the edge. A path has no inside to move it to: its line is
-    /// on the edge.
-    pub fn stroke_border(mut self, color: impl IntoProp<Color>, width: impl Number) -> Self {
-        let width = width.to_f32();
+    /// A line of `width` inside the edge (logical points or [`BorderWidth::Hairline`]). A path
+    /// has no inside to move it to: its line is on the edge.
+    pub fn stroke_border(
+        mut self,
+        color: impl IntoProp<Color>,
+        width: impl Into<BorderWidth>,
+    ) -> Self {
+        let width = width.into();
         self.stroke = Some(ShapeStroke {
             color: color.into_prop(),
             width,
             centered: false,
             style: StrokeStyle {
-                width,
+                width: width.resolve(1.0),
                 ..StrokeStyle::default()
             },
         });
@@ -246,8 +273,7 @@ pub trait ShapeExt: IntoShape + Sized {
         self.into_shape().stroke(color, width)
     }
 
-    fn stroke_border(self, color: impl IntoProp<Color>, width: impl Number) -> Shape {
-        let width = width.to_f32();
+    fn stroke_border(self, color: impl IntoProp<Color>, width: impl Into<BorderWidth>) -> Shape {
         self.into_shape().stroke_border(color, width)
     }
 }
@@ -276,7 +302,7 @@ shape_view!(Rectangle, Capsule, Circle);
 pub(crate) fn shape_outline(kind: &ShapeKind, frame: Rect) -> (Rect, CornerRadii) {
     match kind {
         ShapeKind::Path(_) | ShapeKind::Rectangle => (frame, CornerRadii::default()),
-        ShapeKind::RoundedRectangle(radii) => (frame, *radii),
+        ShapeKind::RoundedRectangle(radii, _) => (frame, *radii),
         ShapeKind::Capsule => (frame, CornerRadii::all(frame.width.min(frame.height) / 2.0)),
         ShapeKind::Circle => {
             let d = frame.width.min(frame.height);
@@ -348,80 +374,18 @@ fn outline_contains(rect: Rect, radii: CornerRadii, point: Point) -> bool {
         && in_corner(radii.bottom_left, rect.x, rect.max_y())
 }
 
-/// A rounded rectangle as a path, with a radius per corner.
-fn rounded_rect_path(r: Rect, radii: CornerRadii) -> Path {
-    const KAPPA: f32 = 0.552_284_8;
-
-    let raw_max = if r.width.is_finite() && r.height.is_finite() {
-        r.width.min(r.height) / 2.0
-    } else {
-        0.0
-    };
-    let max_radius = if raw_max.is_finite() {
-        raw_max.max(0.0)
-    } else {
-        0.0
-    };
-    let clamp = |radius: f32| {
-        if radius.is_finite() {
-            radius.clamp(0.0, max_radius)
-        } else {
-            0.0
-        }
-    };
-    let (tl, tr, br, bl) = (
-        clamp(radii.top_left),
-        clamp(radii.top_right),
-        clamp(radii.bottom_right),
-        clamp(radii.bottom_left),
-    );
-
+/// A rounded rectangle as a path, with a radius per corner and corner style.
+fn rounded_rect_path(r: Rect, radii: CornerRadii, style: CornerStyle) -> Path {
     let mut path = Path::new();
-
-    path.move_to(Point::new(r.x + tl, r.y))
-        .line_to(Point::new(r.max_x() - tr, r.y));
-
-    if tr > 0.0 {
-        path.cubic_to(
-            Point::new(r.max_x() - tr * (1.0 - KAPPA), r.y),
-            Point::new(r.max_x(), r.y + tr * (1.0 - KAPPA)),
-            Point::new(r.max_x(), r.y + tr),
-        );
-    }
-
-    path.line_to(Point::new(r.max_x(), r.max_y() - br));
-
-    if br > 0.0 {
-        path.cubic_to(
-            Point::new(r.max_x(), r.max_y() - br * (1.0 - KAPPA)),
-            Point::new(r.max_x() - br * (1.0 - KAPPA), r.max_y()),
-            Point::new(r.max_x() - br, r.max_y()),
-        );
-    }
-
-    path.line_to(Point::new(r.x + bl, r.max_y()));
-
-    if bl > 0.0 {
-        path.cubic_to(
-            Point::new(r.x + bl * (1.0 - KAPPA), r.max_y()),
-            Point::new(r.x, r.max_y() - bl * (1.0 - KAPPA)),
-            Point::new(r.x, r.max_y() - bl),
-        );
-    }
-
-    path.line_to(Point::new(r.x, r.y + tl));
-
-    if tl > 0.0 {
-        path.cubic_to(
-            Point::new(r.x, r.y + tl * (1.0 - KAPPA)),
-            Point::new(r.x + tl * (1.0 - KAPPA), r.y),
-            Point::new(r.x + tl, r.y),
-        );
-    }
-
-    path.close();
-
+    path.add_rounded_rect_radii(r, radii, style);
     path
+}
+
+fn corner_style_of(kind: &ShapeKind) -> CornerStyle {
+    match kind {
+        ShapeKind::RoundedRectangle(_, style) => *style,
+        _ => CornerStyle::Circular,
+    }
 }
 
 type Polygons = Vec<Vec<Point>>;
@@ -468,7 +432,7 @@ fn shape_path(kind: &ShapeKind, local: Rect) -> Path {
     let ShapeKind::Path(source) = kind else {
         let (rect, radii) = shape_outline(kind, local);
 
-        return rounded_rect_path(rect, radii);
+        return rounded_rect_path(rect, radii, corner_style_of(kind));
     };
 
     if let Some(builder) = &source.builder {
@@ -539,13 +503,27 @@ impl MaskCache {
 }
 
 impl ShapeKind {
-    /// For a path, what covers it in `frame` as a command that masks, flattened for `scale`;
-    /// `None` for the rounded rectangles, which clip analytically, and for an empty path.
-    pub(crate) fn mask(&self, frame: Rect, scale: f32) -> Option<PathCommand> {
-        let ShapeKind::Path(source) = self else {
-            return None;
-        };
+    /// Whether this shape's fill and clip must be rendered as a flattened vector path (true for
+    /// arbitrary paths and continuous squircle corners; false for analytic circular SDF shapes).
+    pub(crate) fn is_path_like(&self) -> bool {
+        matches!(
+            self,
+            ShapeKind::Path(_) | ShapeKind::RoundedRectangle(_, CornerStyle::Continuous)
+        )
+    }
 
+    /// For a path or continuous rounded rectangle, what covers it in `frame` as a command that
+    /// masks, flattened for `scale`; `None` for circular rounded rectangles, which clip
+    /// analytically, and for an empty path.
+    pub(crate) fn mask(&self, frame: Rect, scale: f32) -> Option<PathCommand> {
+        if !self.is_path_like() {
+            return None;
+        }
+
+        let rule = match self {
+            ShapeKind::Path(source) => source.rule,
+            _ => FillRule::NonZero,
+        };
         let local = Rect::new(0.0, 0.0, frame.width, frame.height);
         let tolerance = FLATTEN_TOLERANCE / scale.max(0.25);
         let (polygons, bounds) =
@@ -557,26 +535,30 @@ impl ShapeKind {
             scale: 1.0,
             offset: Point::new(frame.x, frame.y),
             fill: ShapeStyle::Color(Color::WHITE),
-            rule: source.rule,
+            rule,
         })
     }
 
-    /// Whether `point` is inside the shape placed in `frame`: by its outline for the rounded
-    /// rectangles, and by its path and fill rule for paths.
+    /// Whether `point` is inside the shape placed in `frame`: by its outline for circular rounded
+    /// rectangles, and by its path and fill rule for paths and continuous squircles.
     pub(crate) fn contains(&self, point: Point, frame: Rect, cache: &mut AreaCache) -> bool {
-        let ShapeKind::Path(source) = self else {
+        if !self.is_path_like() {
             let (rect, radii) = shape_outline(self, frame);
 
             return outline_contains(rect, radii, point);
-        };
+        }
 
+        let rule = match self {
+            ShapeKind::Path(source) => source.rule,
+            _ => FillRule::NonZero,
+        };
         let local = Rect::new(0.0, 0.0, frame.width, frame.height);
         let polygons = cache.polygons(frame.size(), || polygons_of(&shape_path(self, local)));
 
         polygons_contain(
             &polygons,
             Point::new(point.x - frame.x, point.y - frame.y),
-            source.rule,
+            rule,
         )
     }
 }
@@ -638,9 +620,10 @@ fn command_polygons(polygons: &Polygons) -> Option<(Arc<Vec<Polyline>>, Rect)> {
 }
 
 impl ShapeElement {
-    /// Whether it is drawn through paths: paths, and dashed lines of any shape.
+    /// Whether it is drawn through paths: paths, continuous squircles, and dashed lines of any
+    /// shape.
     fn uses_path(&self) -> bool {
-        matches!(self.kind, ShapeKind::Path(_))
+        self.kind.is_path_like()
             || self
                 .stroke
                 .as_ref()
@@ -659,17 +642,19 @@ impl ShapeElement {
             let local = Rect::new(0.0, 0.0, size.width, size.height);
             let outline = shape_path(&self.kind, local);
 
-            let fill = matches!(self.kind, ShapeKind::Path(_))
+            let fill = self
+                .kind
+                .is_path_like()
                 .then(|| command_polygons(&polygons_with(&outline, tolerance)))
                 .flatten();
 
             let stroke = self.stroke.as_ref().and_then(|stroke| {
-                let line = self.line_path(stroke, &outline, local);
+                let width = stroke.width.resolve(scale);
+                let mut style = stroke.style.clone();
+                style.width = width;
+                let line = self.line_path(stroke, width, &outline, local);
 
-                command_polygons(&polygons_with(
-                    &line.stroked(&stroke.style, tolerance),
-                    tolerance,
-                ))
+                command_polygons(&polygons_with(&line.stroked(&style, tolerance), tolerance))
             });
 
             self.geometry = Some(PaintGeometry {
@@ -684,13 +669,13 @@ impl ShapeElement {
     }
 
     /// The path the line follows: the outline, or inside it for a line inside the edge.
-    fn line_path(&self, stroke: &ShapeStroke, outline: &Path, local: Rect) -> Path {
+    fn line_path(&self, stroke: &ShapeStroke, width: f32, outline: &Path, local: Rect) -> Path {
         if stroke.centered || matches!(self.kind, ShapeKind::Path(_)) {
             return outline.clone();
         }
 
         let (rect, radii) = shape_outline(&self.kind, local);
-        let half = stroke.width / 2.0;
+        let half = width / 2.0;
         let shrink = |r: f32| if r > 0.0 { (r - half).max(0.0) } else { 0.0 };
 
         rounded_rect_path(
@@ -701,6 +686,7 @@ impl ShapeElement {
                 bottom_right: shrink(radii.bottom_right),
                 bottom_left: shrink(radii.bottom_left),
             },
+            corner_style_of(&self.kind),
         )
     }
 
@@ -716,7 +702,7 @@ impl ShapeElement {
     fn paint_paths(&mut self, frame: Rect, list: &mut DisplayList) {
         let fill = self.shown_fill();
         let stroke_color = self.stroke_color.current();
-        let is_path = matches!(self.kind, ShapeKind::Path(_));
+        let is_path_fill = self.kind.is_path_like();
         let rule = match &self.kind {
             ShapeKind::Path(source) => source.rule,
             _ => FillRule::NonZero,
@@ -725,7 +711,7 @@ impl ShapeElement {
         let origin = Point::new(frame.x, frame.y);
         let geometry = self.geometry(frame.size(), list.scale);
 
-        if is_path {
+        if is_path_fill {
             if let Some((polygons, bounds)) = &geometry.fill
                 && !is_clear(&fill)
             {
@@ -769,6 +755,7 @@ impl ShapeElement {
 
         let local = Rect::new(0.0, 0.0, frame.width, frame.height);
         let kind = &self.kind;
+        let hit_width = stroke.width.resolve(1.0);
 
         let polygons = self.stroke_area.polygons(frame.size(), || {
             let mut line = shape_path(kind, local);
@@ -776,7 +763,7 @@ impl ShapeElement {
             if !stroke.centered && !matches!(kind, ShapeKind::Path(_)) {
                 // Inside the edge: the outline taken in by half the width.
                 let (rect, radii) = shape_outline(kind, local);
-                let half = stroke.width / 2.0;
+                let half = hit_width / 2.0;
                 let shrink = |r: f32| if r > 0.0 { (r - half).max(0.0) } else { 0.0 };
 
                 line = rounded_rect_path(
@@ -787,10 +774,14 @@ impl ShapeElement {
                         bottom_right: shrink(radii.bottom_right),
                         bottom_left: shrink(radii.bottom_left),
                     },
+                    corner_style_of(kind),
                 );
             }
 
-            polygons_of(&line.stroked(&stroke.style, FLATTEN_TOLERANCE))
+            let mut style = stroke.style.clone();
+            style.width = hit_width;
+
+            polygons_of(&line.stroked(&style, FLATTEN_TOLERANCE))
         });
 
         polygons_contain(
@@ -824,9 +815,14 @@ impl ElementKind for ShapeElement {
     fn inspect(&self, out: &mut crate::accessibility::inspect::Inspection) {
         out.detail = match &self.kind {
             ShapeKind::Rectangle => "Rectangle".to_owned(),
-            ShapeKind::RoundedRectangle(radii) => {
+            ShapeKind::RoundedRectangle(radii, style) => {
                 out.metrics.corner_radii = Some(*radii);
-                format!("RoundedRectangle {:.0}", radii.top_left)
+                match style {
+                    CornerStyle::Circular => format!("RoundedRectangle {:.0}", radii.top_left),
+                    CornerStyle::Continuous => {
+                        format!("RoundedRectangle {:.0} (continuous)", radii.top_left)
+                    }
+                }
             }
             ShapeKind::Capsule => "Capsule".to_owned(),
             ShapeKind::Circle => "Circle".to_owned(),
@@ -853,11 +849,12 @@ impl ElementKind for ShapeElement {
 
         if let Some(stroke) = &self.stroke {
             let color = self.stroke_color.current();
-            out.metrics.border_width = Some(stroke.style.width);
-            out.property(
-                "stroke",
-                format!("{} ({:.1} px)", format_color(color), stroke.style.width),
-            );
+            let width_label = match stroke.width {
+                BorderWidth::Hairline => "hairline".to_owned(),
+                BorderWidth::Points(w) => format!("{w:.1} px"),
+            };
+            out.metrics.border_width = Some(stroke.width.resolve(1.0));
+            out.property("stroke", format!("{} ({width_label})", format_color(color)));
             out.swatch("stroke", color);
         }
     }
@@ -901,13 +898,15 @@ impl ElementKind for ShapeElement {
             return;
         };
 
+        let stroke_width = stroke.width.resolve(list.scale);
+
         if !stroke.centered {
             list.commands.push(Command::Rect(RectCommand {
                 rect,
                 radii,
                 fill,
                 border: stroke_color,
-                border_width: stroke.width,
+                border_width: stroke_width,
             }));
 
             return;
@@ -924,7 +923,7 @@ impl ElementKind for ShapeElement {
             }));
         }
 
-        let half = stroke.width / 2.0;
+        let half = stroke_width / 2.0;
         let grow = |r: f32| if r > 0.0 { r + half } else { 0.0 };
 
         list.commands.push(Command::Rect(RectCommand {
@@ -937,7 +936,7 @@ impl ElementKind for ShapeElement {
             },
             fill: ShapeStyle::Color(Color::CLEAR),
             border: stroke_color,
-            border_width: stroke.width,
+            border_width: stroke_width,
         }));
     }
 
@@ -969,15 +968,16 @@ impl ElementKind for ShapeElement {
 
         // A shape with only a line is hit on the line, so that it does not block what it outlines.
         let (rect, radii) = shape_outline(&self.kind, frame);
+        let hit_width = stroke.width.resolve(1.0);
         let outer_grow = if stroke.centered {
-            stroke.width / 2.0
+            hit_width / 2.0
         } else {
             0.0
         };
         let inner_shrink = if stroke.centered {
-            stroke.width / 2.0
+            hit_width / 2.0
         } else {
-            stroke.width
+            hit_width
         };
         let adjust = |radii: CornerRadii, delta: f32| {
             let r = |value: f32| {
@@ -1089,9 +1089,7 @@ impl ViewNode for Shape {
             );
         } else if self.fill.is_none() {
             // With neither a fill nor a line, a shape is filled with the foreground.
-            let foreground = Prop::from_environment(|environment| {
-                ShapeStyle::Color(environment.get::<ForegroundKey>())
-            });
+            let foreground = Prop::from_environment(|environment| environment.foreground_style());
 
             context.bind_animated(id, foreground, set_fill);
         }

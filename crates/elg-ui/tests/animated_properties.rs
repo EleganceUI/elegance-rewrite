@@ -407,7 +407,7 @@ fn the_colour_of_a_text_glides_in_an_animation() {
     let color = drawn_commands(&window)
         .iter()
         .find_map(|command| match command {
-            Command::Glyphs(run) => Some(run.color),
+            Command::Glyphs(run) => run.solid_color(),
             _ => None,
         });
 

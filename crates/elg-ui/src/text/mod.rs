@@ -21,7 +21,6 @@ use crate::events::target::EventBinding;
 use crate::events::{EventHandler, EventResult, PointerEvent, PointerKind, PointerStyle, contains};
 use crate::graphics::paint::DisplayList;
 use crate::layout::Layout;
-use crate::styles::theme::ForegroundKey;
 use crate::text::font::{Font, Fonts, FontsKey, Weight};
 use crate::text::selection::{Selectable, SelectionSlot, selection_color};
 use crate::text::typography::{
@@ -52,7 +51,7 @@ pub use elg_text::{
 pub struct Text {
     content: Prop<String>,
     font: FontOverrides,
-    foreground: Option<Prop<Color>>,
+    foreground: Option<Prop<ShapeStyle>>,
     style: TextStyleOverrides,
     selectable: Option<Prop<bool>>,
 }
@@ -119,9 +118,9 @@ impl Text {
         self
     }
 
-    /// The colour of this text, whatever the environment says.
-    pub fn foreground_style(mut self, color: impl IntoProp<Color>) -> Self {
-        self.foreground = Some(color.into_prop());
+    /// The fill style (colour, gradient, or backdrop) of this text, whatever the environment says.
+    pub fn foreground_style(mut self, style: impl IntoProp<ShapeStyle>) -> Self {
+        self.foreground = Some(style.into_prop());
 
         self
     }
@@ -230,7 +229,7 @@ struct TextData {
     content: String,
     font: Font,
     /// Glides when it is set in an animation.
-    color: Animated<Color>,
+    fill: Animated<ShapeStyle>,
     fonts: Option<Fonts>,
     style: TextStyle,
     /// Whether presses select in it now.
@@ -351,7 +350,7 @@ impl ElementKind for TextElement {
 
     fn inspect(&self, out: &mut crate::accessibility::inspect::Inspection) {
         let data = self.data.borrow();
-        let color = data.color.current();
+        let fill = data.fill.current();
 
         out.detail = crate::accessibility::inspect::detail_of(&data.content);
         out.property(
@@ -385,8 +384,15 @@ impl ElementKind for TextElement {
         if data.style.truncation_mode != TruncationMode::Tail {
             out.property("truncation", format!("{:?}", data.style.truncation_mode));
         }
-        out.swatch("color", color);
-        if data.color.animating() {
+        match fill {
+            ShapeStyle::Color(color) => out.swatch("color", color),
+            ShapeStyle::Linear(_) => out.property("color", "linear gradient"),
+            ShapeStyle::Radial(_) => out.property("color", "radial gradient"),
+            ShapeStyle::Elliptical(_) => out.property("color", "elliptical gradient"),
+            ShapeStyle::Angular(_) => out.property("color", "angular gradient"),
+            ShapeStyle::Backdrop(_) => out.property("color", "backdrop"),
+        }
+        if data.fill.animating() {
             out.badges.animating = true;
         }
     }
@@ -461,11 +467,12 @@ impl ElementKind for TextElement {
             }
         }
 
-        let color = data.color.current();
+        let fill = data.fill.current();
         let origin = Point::new(frame.x, frame.y);
 
         if data.style.underline || data.style.strikethrough {
-            let look = TextLook::decorated(color, data.style.underline, data.style.strikethrough);
+            let look =
+                TextLook::decorated(fill.clone(), data.style.underline, data.style.strikethrough);
 
             list.commands.extend(run_lines(
                 &text,
@@ -482,7 +489,7 @@ impl ElementKind for TextElement {
             &text,
             FieldKind::Multi,
             data.font.size(),
-            color,
+            fill,
             origin,
             frame.width,
             data.style.alignment,
@@ -490,7 +497,7 @@ impl ElementKind for TextElement {
         );
 
         list.commands.extend(drawn);
-        list.animating |= data.color.animating();
+        list.animating |= data.fill.animating();
     }
 
     fn hit(
@@ -677,7 +684,7 @@ impl ViewNode for Text {
         let data = Rc::new(RefCell::new(TextData {
             content: String::new(),
             font: Font::default(),
-            color: Animated::new(Color::BLACK),
+            fill: Animated::new(ShapeStyle::Color(Color::BLACK)),
             fonts,
             style: TextStyle::default(),
             selectable: false,
@@ -755,11 +762,11 @@ impl ViewNode for Text {
         context.bind_animated_as(
             id,
             "color",
-            self.color_prop(),
-            |text: &mut TextElement, color, animation| {
+            self.fill_prop(),
+            |text: &mut TextElement, fill, animation| {
                 let mut data = text.data.borrow_mut();
 
-                crate::graphics::effects::glide(&mut data.color, color, animation)
+                crate::graphics::effects::glide(&mut data.fill, fill, animation)
             },
         );
 
@@ -801,7 +808,7 @@ impl ViewNode for Text {
         }
 
         if self.foreground != old.foreground {
-            updated &= context.rebind::<TextElement, Color>(id, "color", self.color_prop());
+            updated &= context.rebind::<TextElement, ShapeStyle>(id, "color", self.fill_prop());
         }
 
         if let Some(own) = self
@@ -829,13 +836,13 @@ fn selectable_prop(own: &Prop<bool>) -> Prop<bool> {
 
 #[crate::dot_helpers]
 impl Text {
-    /// The colour: the text's own, or the environment's foreground.
-    fn color_prop(&self) -> Prop<Color> {
-        let own_color = self.foreground.clone();
+    /// The fill style: the text's own, or the environment's foreground.
+    fn fill_prop(&self) -> Prop<ShapeStyle> {
+        let own = self.foreground.clone();
 
-        Prop::from_environment(move |environment: &EnvironmentValues| match &own_color {
-            Some(color) => color.get(environment),
-            None => environment.get::<ForegroundKey>(),
+        Prop::from_environment(move |environment: &EnvironmentValues| match &own {
+            Some(style) => style.get(environment),
+            None => environment.foreground_style(),
         })
     }
 

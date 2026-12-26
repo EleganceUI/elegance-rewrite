@@ -159,7 +159,10 @@ fn an_empty_field_is_the_box_of_the_golden_dump_with_the_placeholder_in_it() {
 
     assert_eq!(words.len(), 1);
     assert_eq!(words[0].glyphs.len(), 4, "Name");
-    assert!(close(words[0].color, role(ThemeColor::Tertiary)));
+    assert!(close(
+        words[0].solid_color().unwrap(),
+        role(ThemeColor::Tertiary)
+    ));
     assert!(near(words[0].size, 15.0));
 }
 
@@ -170,7 +173,10 @@ fn a_field_with_text_shows_it_in_the_primary_colour_and_no_placeholder() {
 
     assert_eq!(words.len(), 1);
     assert_eq!(words[0].glyphs.len(), 5);
-    assert!(close(words[0].color, role(ThemeColor::Primary)));
+    assert!(close(
+        words[0].solid_color().unwrap(),
+        role(ThemeColor::Primary)
+    ));
 }
 
 #[test]
@@ -719,7 +725,10 @@ fn a_disabled_field_hears_no_keys_and_its_text_is_tertiary() {
 
     let words = glyphs(&clip(&commands(&mut window)));
 
-    assert!(close(words[0].color, role(ThemeColor::Tertiary)));
+    assert!(close(
+        words[0].solid_color().unwrap(),
+        role(ThemeColor::Tertiary)
+    ));
 }
 
 #[test]

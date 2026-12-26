@@ -347,7 +347,10 @@ enum QuadVariant {
 fn instance_variant(inst: &QuadInstance) -> QuadVariant {
     let kind = inst.params[1];
     let paint = inst.params[2];
-    if kind == Kind::Rect as u32 as f32 || kind == Kind::Path as u32 as f32 {
+    if kind == Kind::Rect as u32 as f32
+        || kind == Kind::Path as u32 as f32
+        || kind == Kind::Glyph as u32 as f32
+    {
         if paint == Paint::Solid as u32 as f32 {
             QuadVariant::Basic
         } else {

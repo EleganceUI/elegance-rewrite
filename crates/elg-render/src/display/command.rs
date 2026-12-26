@@ -109,7 +109,7 @@ pub struct RectCommand {
     pub border_width: f32,
 }
 
-/// Glyphs of one font, size and colour.
+/// Glyphs of one font, size and fill style.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlyphRun {
     pub font: FontId,
@@ -117,12 +117,25 @@ pub struct GlyphRun {
     pub kind: FieldKind,
     /// The em size in points.
     pub size: f32,
-    /// The text colour.
-    pub color: Color,
+    /// What the glyphs are filled with (solid colour, gradient, or backdrop).
+    pub fill: ShapeStyle,
     /// The glyphs, in drawing order.
     pub glyphs: Vec<PlacedGlyph>,
     /// A rectangle that contains every glyph's ink.
     pub bounds: Rect,
+    /// Optional reference bounds for resolving gradient unit coordinates across multi-run text.
+    /// When `None`, `bounds` is used.
+    pub fill_bounds: Option<Rect>,
+}
+
+impl GlyphRun {
+    /// Returns the solid colour if this run is filled with a solid [`ShapeStyle::Color`].
+    pub fn solid_color(&self) -> Option<Color> {
+        match self.fill {
+            ShapeStyle::Color(color) => Some(color),
+            _ => None,
+        }
+    }
 }
 
 /// A blurred shadow under a rounded rectangle.

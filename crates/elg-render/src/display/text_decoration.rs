@@ -18,21 +18,21 @@ const STRIKE_HEIGHT: f32 = 0.3;
 const LINE_THICKNESS: f32 = 1.0;
 
 /// What the glyphs of one run look like beyond the font.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RunLook {
-    /// The colour of its glyphs, and of its lines; none is the text's.
-    pub color: Option<Color>,
+    /// The fill style of its glyphs and lines; none is the text's.
+    pub fill: Option<ShapeStyle>,
     /// A rounded highlight behind it.
     pub background: Option<Color>,
     pub underline: bool,
     pub strikethrough: bool,
 }
 
-/// The colours and decorations of a text laid out in runs.
-#[derive(Debug, Clone, Copy)]
+/// The fills and decorations of a text laid out in runs.
+#[derive(Debug, Clone)]
 pub struct TextLook<'a> {
-    /// The colour of the text outside the runs, and of the runs that have none.
-    pub color: Color,
+    /// The fill of the text outside the runs, and of the runs that have none.
+    pub fill: ShapeStyle,
     /// The look of the glyphs of run number `i + 1` is `runs[i]`; a number past the end is plain.
     pub runs: &'a [RunLook],
     /// Underlines the whole text (in addition to any per-run underline).
@@ -42,30 +42,30 @@ pub struct TextLook<'a> {
 }
 
 impl<'a> TextLook<'a> {
-    /// Every glyph in `color`, with no decoration.
-    pub fn plain(color: Color) -> Self {
+    /// Every glyph in `fill`, with no decoration.
+    pub fn plain(fill: impl Into<ShapeStyle>) -> Self {
         Self {
-            color,
+            fill: fill.into(),
             runs: &[],
             underline: false,
             strikethrough: false,
         }
     }
 
-    /// Plain text in `color` with optional whole-text underline and strikethrough.
-    pub fn decorated(color: Color, underline: bool, strikethrough: bool) -> Self {
+    /// Plain text in `fill` with optional whole-text underline and strikethrough.
+    pub fn decorated(fill: impl Into<ShapeStyle>, underline: bool, strikethrough: bool) -> Self {
         Self {
-            color,
+            fill: fill.into(),
             runs: &[],
             underline,
             strikethrough,
         }
     }
 
-    /// Text in `color` with per-run looks.
-    pub fn with_runs(color: Color, runs: &'a [RunLook]) -> Self {
+    /// Text in `fill` with per-run looks.
+    pub fn with_runs(fill: impl Into<ShapeStyle>, runs: &'a [RunLook]) -> Self {
         Self {
-            color,
+            fill: fill.into(),
             runs,
             underline: false,
             strikethrough: false,
@@ -77,7 +77,7 @@ impl<'a> TextLook<'a> {
         let mut own = (run as usize)
             .checked_sub(1)
             .and_then(|index| self.runs.get(index))
-            .copied()
+            .cloned()
             .unwrap_or_default();
 
         own.underline |= self.underline;
@@ -86,9 +86,9 @@ impl<'a> TextLook<'a> {
         own
     }
 
-    /// The colour of the glyphs of a run.
-    pub(crate) fn color_of(&self, run: u32) -> Color {
-        self.of(run).color.unwrap_or(self.color)
+    /// The fill style of the glyphs of a run.
+    pub(crate) fn fill_of(&self, run: u32) -> ShapeStyle {
+        self.of(run).fill.unwrap_or_else(|| self.fill.clone())
     }
 }
 
@@ -96,8 +96,8 @@ impl<'a> TextLook<'a> {
 struct Stretch {
     /// The look of the run.
     look: RunLook,
-    /// The colour the glyphs and lines are in.
-    color: Color,
+    /// The fill style the glyphs and lines are in.
+    fill: ShapeStyle,
     left: f32,
     width: f32,
 }
@@ -131,7 +131,7 @@ fn stretches(glyphs: &[LaidGlyph], left: f32, look: &TextLook) -> Vec<Stretch> {
             _ => {
                 found.push(Stretch {
                     look: own,
-                    color: look.color_of(glyph.run),
+                    fill: look.fill_of(glyph.run),
                     left: left + glyph.x,
                     width: glyph.advance.max(0.0),
                 });
@@ -143,11 +143,11 @@ fn stretches(glyphs: &[LaidGlyph], left: f32, look: &TextLook) -> Vec<Stretch> {
     found
 }
 
-fn rectangle(rect: Rect, radius: f32, fill: Color) -> Command {
+fn rectangle(rect: Rect, radius: f32, fill: ShapeStyle) -> Command {
     Command::Rect(RectCommand {
         rect,
         radii: CornerRadii::all(radius),
-        fill: ShapeStyle::Color(fill),
+        fill,
         border: Color::CLEAR,
         border_width: 0.0,
     })
@@ -189,14 +189,14 @@ pub fn run_backgrounds(
                 (layout.line_height() - 2.0).max(0.0),
             );
 
-            commands.push(rectangle(rect, BACKGROUND_RADIUS, fill));
+            commands.push(rectangle(rect, BACKGROUND_RADIUS, ShapeStyle::Color(fill)));
         }
     }
 
     commands
 }
 
-/// The underlines and the lines through the text of the runs that have them, in the colour of the
+/// The underlines and the lines through the text of the runs that have them, in the fill of the
 /// run: a rule one point thick along each stretch of a run on a line, on the pixel the baseline's
 /// place gives at `scale`. They go over the backgrounds, under the glyphs.
 pub fn run_lines(
@@ -214,7 +214,7 @@ pub fn run_lines(
                 baseline: f32,
                 underline: bool,
                 strikethrough: bool,
-                color: Color| {
+                fill: &ShapeStyle| {
         if width <= 0.0 {
             return;
         }
@@ -225,7 +225,7 @@ pub fn run_lines(
                 width,
                 LINE_THICKNESS,
             );
-            commands.push(rectangle(rect, 0.0, color));
+            commands.push(rectangle(rect, 0.0, fill.clone()));
         }
         if strikethrough {
             let rect = Rect::new(
@@ -234,7 +234,7 @@ pub fn run_lines(
                 width,
                 LINE_THICKNESS,
             );
-            commands.push(rectangle(rect, 0.0, color));
+            commands.push(rectangle(rect, 0.0, fill.clone()));
         }
     };
 
@@ -251,7 +251,7 @@ pub fn run_lines(
                     baseline,
                     look.underline,
                     look.strikethrough,
-                    look.color,
+                    &look.fill,
                 );
             }
             continue;
@@ -265,7 +265,7 @@ pub fn run_lines(
                 baseline,
                 stretch.look.underline,
                 stretch.look.strikethrough,
-                stretch.color,
+                &stretch.fill,
             );
         }
 
@@ -280,7 +280,7 @@ pub fn run_lines(
                 baseline,
                 look.underline,
                 look.strikethrough,
-                look.color,
+                &look.fill,
             );
         }
     }
@@ -320,7 +320,7 @@ mod tests {
 
     fn decorated() -> RunLook {
         RunLook {
-            color: Some(RED),
+            fill: Some(ShapeStyle::Color(RED)),
             background: Some(BLUE),
             underline: true,
             strikethrough: true,
@@ -349,7 +349,7 @@ mod tests {
             .layout_runs("ab cd ef", &runs, &LayoutOptions::new(font, SIZE))
             .unwrap();
         let looks = [RunLook {
-            color: Some(RED),
+            fill: Some(ShapeStyle::Color(RED)),
             ..RunLook::default()
         }];
         let look = TextLook::with_runs(BLUE, &looks);
@@ -365,16 +365,19 @@ mod tests {
             TextAlignment::Leading,
             1.0,
         );
-        let colours: Vec<(Color, usize)> = commands
+        let colours: Vec<(ShapeStyle, usize)> = commands
             .iter()
             .map(|command| match command {
-                Command::Glyphs(run) => (run.color, run.glyphs.len()),
+                Command::Glyphs(run) => (run.fill.clone(), run.glyphs.len()),
                 other => panic!("{other:?}"),
             })
             .collect();
 
         // "ab" and "ef" in blue, and the two letters of the run in red.
-        assert_eq!(colours, [(BLUE, 4), (RED, 2)]);
+        assert_eq!(
+            colours,
+            [(ShapeStyle::Color(BLUE), 4), (ShapeStyle::Color(RED), 2)]
+        );
     }
 
     #[test]
@@ -521,7 +524,7 @@ mod tests {
             .layout_runs("ab cd", &runs, &LayoutOptions::new(font, SIZE))
             .unwrap();
         let looks = [RunLook {
-            color: Some(RED),
+            fill: Some(ShapeStyle::Color(RED)),
             ..RunLook::default()
         }];
         let look = TextLook::with_runs(BLUE, &looks);

@@ -711,11 +711,12 @@ impl Builder<'_> {
 
     /// A run of glyphs: one quad per glyph, each sampling its field from the atlas.
     fn glyph_run(&mut self, run: &GlyphRun, clip: &ClipState) {
-        if run.color.a <= 0.0 || run.size.is_nan() || run.size <= 0.0 {
+        if run.size.is_nan() || run.size <= 0.0 {
             return;
         }
-
-        let color = run.color.to_linear_premultiplied();
+        if matches!(&run.fill, ShapeStyle::Color(color) if color.a <= 0.0) {
+            return;
+        }
 
         // How many pixels one field pixel covers. The shader turns the field's distances into
         // coverage over a ramp of this many screen pixels.
@@ -726,6 +727,27 @@ impl Builder<'_> {
             .scissor
             .intersection(clip.shape)
             .intersection(clip.region);
+
+        let paint_bounds = run.fill_bounds.unwrap_or(run.bounds);
+        let paint_rect = self.pixels(paint_bounds, clip);
+
+        // Compute the paint template once per run so gradient stops are uploaded once instead of
+        // per glyph.
+        let template = QuadInstance::new(Kind::Glyph);
+        let Some(mut template) = self.fill(template, &run.fill, paint_rect) else {
+            self.current.unsupported += 1;
+            return;
+        };
+        let mut reader = match &run.fill {
+            ShapeStyle::Backdrop(fill) if self.effects == Effects::Full => {
+                let run_rect = self.pixels(run.bounds, clip);
+                let Some(reader) = self.backdrop(fill, run_rect, &mut template, clip) else {
+                    return;
+                };
+                Some(reader)
+            }
+            _ => None,
+        };
 
         for glyph in &run.glyphs {
             let key = glyph_key(run.font, glyph.glyph, run.kind);
@@ -752,10 +774,14 @@ impl Builder<'_> {
                 (slot.x + slot.width) as f32,
                 (slot.y + slot.height) as f32,
             ];
-            quad.color = color;
+            quad.color = template.color;
             quad.params[0] = screen_range;
+            quad.params[2] = template.params[2];
+            quad.params[3] = template.params[3];
+            quad.gradient = template.gradient;
+            quad.extra = template.extra;
 
-            self.push(quad, Some(Source::Atlas));
+            self.push_reading(quad, Some(Source::Atlas), reader.take());
         }
     }
 
@@ -1192,6 +1218,7 @@ fn reads_behind(commands: &[Command]) -> bool {
     crate::display::any_command(commands, &mut |command| match command {
         Command::Rect(c) => matches!(c.fill, ShapeStyle::Backdrop(_)),
         Command::Path(c) => matches!(c.fill, ShapeStyle::Backdrop(_)),
+        Command::Glyphs(c) => matches!(c.fill, ShapeStyle::Backdrop(_)),
         Command::Layer(c) => c.blend != BlendMode::Normal,
         _ => false,
     })

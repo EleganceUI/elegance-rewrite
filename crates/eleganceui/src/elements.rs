@@ -5,9 +5,18 @@ use crate::dsl::{ElgChildren, ElgNew};
 use elg_reactive::{Binding, Computed, State};
 use elg_ui::{
     Button, ForEach, Grid, GridRow, HFlow, HStack, IntoItemKey, IntoLabel, IntoProp, IntoView,
-    Prop, Rectangle, RunStyle, Spacer, StyledText, Text, TextRun, VFlow, VStack, View, ZStack,
+    Prop, Rectangle, RunStyle, Spacer, StyledText, Svg, SvgSource, Text, TextRun, VFlow, VStack,
+    View, ZStack,
 };
 use std::rc::Rc;
+
+impl<S: Into<SvgSource>> ElgNew<(S,)> for Svg {
+    type Out = Svg;
+
+    fn elg_new((source,): (S,)) -> Svg {
+        Svg::new(source)
+    }
+}
 
 impl<S: IntoProp<String>> ElgNew<(S,)> for Text {
     type Out = Text;

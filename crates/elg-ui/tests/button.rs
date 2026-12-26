@@ -59,7 +59,7 @@ fn text_colour(commands: &[Command]) -> Color {
     commands
         .iter()
         .find_map(|command| match command {
-            Command::Glyphs(run) => Some(run.color),
+            Command::Glyphs(run) => run.solid_color(),
             _ => None,
         })
         .expect("a run of glyphs")

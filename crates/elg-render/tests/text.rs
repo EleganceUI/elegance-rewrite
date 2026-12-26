@@ -587,3 +587,234 @@ fn an_emoji_of_the_noto_color_emoji_of_the_system_is_drawn_in_colour() {
     // The face is a yellow disc of about two thirds of the em across: well over 1,000 pixels.
     assert!(yellow > 1000, "{yellow} yellow pixels");
 }
+
+#[test]
+fn gradient_text_renders_linear_radial_and_angular_fills_across_glyphs() {
+    let Some(context) = context() else { return };
+    let (fonts, ids) = fonts(1);
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let blue = Color::rgb(0.0, 0.0, 1.0);
+    let green = Color::rgb(0.0, 1.0, 0.0);
+
+    for scale in [1.0_f32, 2.0_f32] {
+        let layout = fonts
+            .layout("HHHHH", &elg_text::LayoutOptions::new(ids[0], 36.0))
+            .unwrap();
+        let linear = elg_paint::LinearGradient::colors([red, blue]).from_to(
+            elg_paint::UnitPoint::LEADING,
+            elg_paint::UnitPoint::TRAILING,
+        );
+        let commands = elg_render::display::GlyphRun::from_layout(
+            &fonts,
+            &layout,
+            FieldKind::Multi,
+            36.0,
+            linear,
+            elg_geometry::Point::new(8.0, 8.0),
+            layout.width(),
+            elg_text::TextAlignment::Leading,
+            scale,
+        );
+
+        let w = (180.0 * scale) as u32;
+        let h = (64.0 * scale) as u32;
+        let scene = elg_render::display::Scene {
+            size: elg_geometry::Size::new(180.0, 64.0),
+            scale,
+            background: Color::BLACK,
+            commands,
+        };
+        let target = elg_render::gpu::Target::offscreen(&context, w, h);
+        let mut renderer = elg_render::gpu::Renderer::new();
+        renderer.set_fonts(fonts.clone());
+        renderer.render(&context, &scene, &target);
+        let frame = Frame {
+            pixels: target.read_pixels(&context),
+            width: w as usize,
+        };
+
+        let mut red_dominant = 0_usize;
+        let mut blue_dominant = 0_usize;
+        let mut mixed_middle = 0_usize;
+        let mut min_red_x = usize::MAX;
+        let mut max_blue_x = 0_usize;
+
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let [r, _, b, _] = frame.at(x, y);
+                if r > 150 && b < 80 {
+                    red_dominant += 1;
+                    min_red_x = min_red_x.min(x);
+                } else if b > 150 && r < 80 {
+                    blue_dominant += 1;
+                    max_blue_x = max_blue_x.max(x);
+                } else if r > 60 && b > 60 {
+                    mixed_middle += 1;
+                }
+            }
+        }
+
+        assert!(
+            red_dominant > 40,
+            "scale {scale}: expected red-dominant left glyphs ({red_dominant})"
+        );
+        assert!(
+            blue_dominant > 40,
+            "scale {scale}: expected blue-dominant right glyphs ({blue_dominant})"
+        );
+        assert!(
+            mixed_middle > 20,
+            "scale {scale}: expected blended middle glyphs ({mixed_middle})"
+        );
+        assert!(
+            min_red_x < max_blue_x,
+            "scale {scale}: red ({min_red_x}) should appear left of blue ({max_blue_x})"
+        );
+    }
+
+    // Radial and angular gradients also render visible varied colours on glyphs.
+    for style in [
+        elg_paint::ShapeStyle::Radial(elg_paint::RadialGradient::new(
+            elg_paint::Stops::evenly(&[red, green, blue]),
+            elg_paint::UnitPoint::CENTER,
+            0.0,
+            60.0,
+        )),
+        elg_paint::ShapeStyle::Angular(elg_paint::AngularGradient::colors([red, green, blue])),
+    ] {
+        let layout = fonts
+            .layout("MMMM", &elg_text::LayoutOptions::new(ids[0], 36.0))
+            .unwrap();
+        let commands = elg_render::display::GlyphRun::from_layout(
+            &fonts,
+            &layout,
+            FieldKind::Multi,
+            36.0,
+            style,
+            elg_geometry::Point::new(8.0, 8.0),
+            layout.width(),
+            elg_text::TextAlignment::Leading,
+            1.0,
+        );
+        let frame = draw_text(&context, &fonts, 180, 64, commands);
+        let inked = (0..64)
+            .flat_map(|y| (0..180).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let [r, g, b, _] = frame.at(x, y);
+                r > 80 || g > 80 || b > 80
+            })
+            .count();
+        assert!(
+            inked > 200,
+            "gradient text should produce inked pixels: {inked}"
+        );
+    }
+}
+
+#[test]
+fn hairline_border_renders_exactly_one_physical_pixel_at_multiple_scales() {
+    let Some(context) = context() else { return };
+
+    for scale in [1.0_f32, 1.5, 2.0, 3.0] {
+        let logical = 40.0;
+        let pixels = (logical * scale).round() as u32;
+        let hairline = elg_geometry::BorderWidth::Hairline.resolve(scale);
+        let cmd = elg_render::display::Command::Rect(elg_render::display::RectCommand {
+            rect: Rect::new(4.0, 4.0, 32.0, 32.0),
+            radii: elg_geometry::CornerRadii::default(),
+            fill: elg_paint::ShapeStyle::Color(Color::CLEAR),
+            border: Color::WHITE,
+            border_width: hairline,
+        });
+        let scene = elg_render::display::Scene {
+            size: elg_geometry::Size::new(logical, logical),
+            scale,
+            background: Color::BLACK,
+            commands: vec![cmd],
+        };
+        let target = elg_render::gpu::Target::offscreen(&context, pixels, pixels);
+        let mut renderer = elg_render::gpu::Renderer::new();
+        renderer.render(&context, &scene, &target);
+        let frame = Frame {
+            pixels: target.read_pixels(&context),
+            width: pixels as usize,
+        };
+
+        // Scan a vertical slice through the middle of the top border: exactly 1 bright pixel row.
+        let mid_x = (pixels / 2) as usize;
+        let top_lit: Vec<usize> = (0..(pixels / 2) as usize)
+            .filter(|&y| frame.at(mid_x, y)[0] > 200)
+            .collect();
+        assert_eq!(
+            top_lit.len(),
+            1,
+            "scale {scale}: top hairline must be 1 physical pixel thick, got rows {top_lit:?}"
+        );
+
+        // Scan a horizontal slice through the middle of the left border: exactly 1 bright pixel col.
+        let mid_y = (pixels / 2) as usize;
+        let left_lit: Vec<usize> = (0..(pixels / 2) as usize)
+            .filter(|&x| frame.at(x, mid_y)[0] > 200)
+            .collect();
+        assert_eq!(
+            left_lit.len(),
+            1,
+            "scale {scale}: left hairline must be 1 physical pixel thick, got cols {left_lit:?}"
+        );
+    }
+}
+
+#[test]
+fn continuous_squircle_corners_render_distinctly_from_circular_corners() {
+    let Some(context) = context() else { return };
+
+    let render_style = |style: elg_geometry::CornerStyle| -> Frame {
+        let mut path = elg_geometry::Path::new();
+        path.add_rounded_rect_radii(
+            Rect::new(4.0, 4.0, 92.0, 92.0),
+            elg_geometry::CornerRadii::all(24.0),
+            style,
+        );
+        let polygons = std::sync::Arc::new(path.flatten(0.1));
+        let bounds = path.bounds();
+        let cmd = elg_render::display::Command::Path(elg_render::display::PathCommand {
+            polygons,
+            bounds,
+            scale: 1.0,
+            offset: elg_geometry::Point::default(),
+            fill: elg_paint::ShapeStyle::Color(Color::WHITE),
+            rule: elg_geometry::FillRule::NonZero,
+        });
+        let scene = scene(100, 100, Color::BLACK, vec![cmd]);
+        let target = elg_render::gpu::Target::offscreen(&context, 100, 100);
+        let mut renderer = elg_render::gpu::Renderer::new();
+        renderer.render(&context, &scene, &target);
+        Frame {
+            pixels: target.read_pixels(&context),
+            width: 100,
+        }
+    };
+
+    let circular = render_style(elg_geometry::CornerStyle::Circular);
+    let continuous = render_style(elg_geometry::CornerStyle::Continuous);
+
+    // Center is solid white in both, outer corner is black in both.
+    assert_eq!(circular.at(50, 50)[0], 255);
+    assert_eq!(continuous.at(50, 50)[0], 255);
+    assert_eq!(circular.at(1, 1)[0], 0);
+    assert_eq!(continuous.at(1, 1)[0], 0);
+
+    // Corner shoulder pixels differ visibly between continuous squircle and circular arc.
+    let mut diff_pixels = 0_usize;
+    for y in 0..100 {
+        for x in 0..100 {
+            if circular.at(x, y)[0].abs_diff(continuous.at(x, y)[0]) > 20 {
+                diff_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        diff_pixels >= 16,
+        "continuous corners should differ from circular corners at shoulders ({diff_pixels} pixels)"
+    );
+}

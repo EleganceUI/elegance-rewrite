@@ -174,9 +174,9 @@ fn a_run_in_a_weight_or_a_colour_is_drawn_in_that_face_and_that_colour() {
     // Regular in the colour of the text, bold in the colour of the text, regular in red.
     assert_eq!(runs.len(), 3, "{runs:?}");
     assert_ne!(runs[0].font, runs[1].font);
-    assert_eq!(runs[0].color, primary);
-    assert_eq!(runs[1].color, primary);
-    assert_eq!(runs[2].color, red);
+    assert_eq!(runs[0].solid_color(), Some(primary));
+    assert_eq!(runs[1].solid_color(), Some(primary));
+    assert_eq!(runs[2].solid_color(), Some(red));
     assert_eq!(runs[2].font, runs[0].font);
 }
 
@@ -235,7 +235,7 @@ fn the_font_and_the_colour_come_from_the_environment_of_the_view() {
 
     let commands = Shown::new(&coloured, environment).commands(None);
 
-    assert_eq!(glyph_runs(&commands)[0].color, green);
+    assert_eq!(glyph_runs(&commands)[0].solid_color(), Some(green));
 }
 
 #[test]

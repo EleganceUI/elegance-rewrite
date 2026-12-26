@@ -199,6 +199,80 @@ impl CornerRadii {
     }
 }
 
+/// How the corners of a rounded rectangle curve into its straight edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CornerStyle {
+    /// Quarter-circle arcs meeting the straight edges with tangent (G1) continuity.
+    #[default]
+    Circular,
+    /// Smooth superellipse-inspired curves (squircles) meeting the straight edges with
+    /// curvature (G2) continuity.
+    Continuous,
+}
+
+/// The thickness of a border or rule: a fixed number of logical points, or a single physical
+/// device pixel (`Hairline`) that resolves to `1.0 / scale` at the display's scale factor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BorderWidth {
+    /// A thickness in logical points.
+    Points(f32),
+    /// Exactly one physical pixel at the active display scale factor (`1.0 / scale`).
+    Hairline,
+}
+
+impl Default for BorderWidth {
+    fn default() -> Self {
+        Self::Points(1.0)
+    }
+}
+
+impl BorderWidth {
+    /// A 1-physical-pixel hairline border width.
+    pub const HAIRLINE: Self = Self::Hairline;
+
+    /// A border width in logical points.
+    pub const fn points(width: f32) -> Self {
+        Self::Points(width)
+    }
+
+    /// Whether this width is a physical-pixel hairline.
+    pub const fn is_hairline(self) -> bool {
+        matches!(self, Self::Hairline)
+    }
+
+    /// Resolves the width to logical points at `scale` pixels per point.
+    pub fn resolve(self, scale: f32) -> f32 {
+        match self {
+            Self::Points(points) => {
+                if points.is_finite() {
+                    points.max(0.0)
+                } else {
+                    0.0
+                }
+            }
+            Self::Hairline => {
+                if scale.is_finite() && scale > 0.0 {
+                    1.0 / scale
+                } else {
+                    1.0
+                }
+            }
+        }
+    }
+}
+
+macro_rules! border_width_from_numbers {
+    ($($t:ty),*) => {$(
+        impl From<$t> for BorderWidth {
+            fn from(value: $t) -> Self {
+                Self::Points(value as f32)
+            }
+        }
+    )*};
+}
+
+border_width_from_numbers!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64);
+
 /// Space on each side. Leading and trailing flip with the layout direction.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EdgeInsets {
@@ -472,5 +546,22 @@ mod tests {
             }
         );
         assert_eq!(Alignment::default(), Alignment::CENTER);
+    }
+
+    #[test]
+    fn border_width_resolves_points_and_physical_pixel_hairlines() {
+        assert_eq!(BorderWidth::from(2).resolve(1.0), 2.0);
+        assert_eq!(BorderWidth::from(2.5_f32).resolve(2.0), 2.5);
+        assert_eq!(BorderWidth::Points(-1.0).resolve(2.0), 0.0);
+        assert_eq!(BorderWidth::Points(f32::NAN).resolve(2.0), 0.0);
+
+        for scale in [1.0_f32, 1.5, 2.0, 3.0] {
+            let resolved = BorderWidth::Hairline.resolve(scale);
+            assert!((resolved * scale - 1.0).abs() < 1e-6, "scale {scale}");
+        }
+        assert_eq!(BorderWidth::Hairline.resolve(0.0), 1.0);
+        assert_eq!(BorderWidth::Hairline.resolve(f32::NAN), 1.0);
+        assert!(BorderWidth::HAIRLINE.is_hairline());
+        assert!(!BorderWidth::points(1.0).is_hairline());
     }
 }

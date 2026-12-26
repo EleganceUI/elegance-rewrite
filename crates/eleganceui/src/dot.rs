@@ -28,7 +28,8 @@
 use eleganceui_macros::dots;
 use elg_animation::{Animation, KeyframeProperty, Spring, Transition};
 use elg_geometry::{
-    Alignment, Axis, Edges, FillRule, HorizontalAlignment, LineCap, LineJoin, VerticalAlignment,
+    Alignment, Axis, BorderWidth, CornerStyle, Edges, FillRule, HorizontalAlignment, LineCap,
+    LineJoin, VerticalAlignment,
 };
 use elg_media::PixelFormat;
 use elg_paint::{BlendMode, Color, ShapeStyle, UnitPoint};
@@ -337,7 +338,7 @@ dots! {
     glass_thick { ThemeColor => ThemeColor::GlassThick }
     glass_ultra_thick { ThemeColor => ThemeColor::GlassUltraThick }
 
-    // Paths and strokes.
+    // Paths, strokes, borders, and corners.
     non_zero { FillRule => FillRule::NonZero }
     even_odd { FillRule => FillRule::EvenOdd }
     butt { LineCap => LineCap::Butt }
@@ -345,6 +346,9 @@ dots! {
     bevel { LineJoin => LineJoin::Bevel }
     round { LineCap => LineCap::Round, LineJoin => LineJoin::Round }
     square { LineCap => LineCap::Square }
+    hairline { BorderWidth => BorderWidth::Hairline }
+    circular { CornerStyle => CornerStyle::Circular }
+    continuous { CornerStyle => CornerStyle::Continuous }
 
     // Pointer shapes and accessibility roles; the names several of them have are in one place.
     automatic { PointerStyle => PointerStyle::Automatic, WindowControlsStyle => WindowControlsStyle::Automatic }
@@ -473,6 +477,7 @@ dots! {
         Prop<ColorScheme> => [ColorScheme],
         Prop<TextAlignment> => [TextAlignment],
         Prop<TruncationMode> => [TruncationMode],
+        Prop<BorderWidth> => [BorderWidth],
     }
 }
 

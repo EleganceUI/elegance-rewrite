@@ -266,36 +266,179 @@ impl Path {
     /// Adds a closed rectangle with rounded corners. The radius is limited to half the shorter
     /// side; a radius of zero or less adds a plain rectangle.
     pub fn add_rounded_rect(&mut self, rect: crate::Rect, radius: f32) -> &mut Self {
-        let limit = if rect.x.is_finite()
+        self.add_rounded_rect_radii(
+            rect,
+            crate::CornerRadii::all(radius),
+            crate::CornerStyle::Circular,
+        )
+    }
+
+    /// Adds a closed rectangle with continuous (G2-smooth squircle) corners.
+    pub fn add_continuous_rounded_rect(&mut self, rect: crate::Rect, radius: f32) -> &mut Self {
+        self.add_rounded_rect_radii(
+            rect,
+            crate::CornerRadii::all(radius),
+            crate::CornerStyle::Continuous,
+        )
+    }
+
+    /// Adds a closed rectangle with per-corner radii and the chosen [`CornerStyle`].
+    ///
+    /// Radii are scaled down proportionally if adjacent corners would exceed an edge's length.
+    /// Non-finite or non-positive radii produce sharp corners.
+    pub fn add_rounded_rect_radii(
+        &mut self,
+        rect: crate::Rect,
+        radii: crate::CornerRadii,
+        style: crate::CornerStyle,
+    ) -> &mut Self {
+        let valid_rect = rect.x.is_finite()
             && rect.y.is_finite()
             && rect.width.is_finite()
             && rect.height.is_finite()
-        {
-            (rect.width.min(rect.height) / 2.0).max(0.0)
-        } else {
-            0.0
-        };
-        let r = if radius.is_nan() {
-            0.0
-        } else {
-            radius.clamp(0.0, limit)
-        };
-        if !r.is_finite() || r <= 0.0 {
+            && rect.width > 0.0
+            && rect.height > 0.0;
+
+        if !valid_rect {
             return self.add_rect(rect);
         }
+
+        let clean = |r: f32| if r.is_finite() { r.max(0.0) } else { 0.0 };
+        let (mut tl, mut tr, mut br, mut bl) = (
+            clean(radii.top_left),
+            clean(radii.top_right),
+            clean(radii.bottom_right),
+            clean(radii.bottom_left),
+        );
+
+        let mut scale = 1.0_f32;
+        for (sum, edge) in [
+            (tl + tr, rect.width),
+            (bl + br, rect.width),
+            (tl + bl, rect.height),
+            (tr + br, rect.height),
+        ] {
+            if sum > edge && sum > 0.0 {
+                scale = scale.min(edge / sum);
+            }
+        }
+        tl *= scale;
+        tr *= scale;
+        br *= scale;
+        bl *= scale;
+
+        if tl <= 0.0 && tr <= 0.0 && br <= 0.0 && bl <= 0.0 {
+            return self.add_rect(rect);
+        }
+
+        // Shoulder extension fraction for full G2-continuous smoothing (Apple / Figma squircle).
+        const SHOULDER_EXTRA: f64 = 0.528_665;
+        const MAX_TRANSITION_RAD: f64 = std::f64::consts::FRAC_PI_6;
+
+        let edge_room = |a: f32, b: f32, edge: f32| -> f64 {
+            let sum = f64::from(a) + f64::from(b);
+            if sum <= 0.0 {
+                1.0
+            } else {
+                ((f64::from(edge) / sum - 1.0) / SHOULDER_EXTRA).clamp(0.0, 1.0)
+            }
+        };
+
+        let (t_tl, t_tr, t_br, t_bl) = match style {
+            crate::CornerStyle::Circular => (0.0, 0.0, 0.0, 0.0),
+            crate::CornerStyle::Continuous => {
+                let top = edge_room(tl, tr, rect.width);
+                let bottom = edge_room(bl, br, rect.width);
+                let left = edge_room(tl, bl, rect.height);
+                let right = edge_room(tr, br, rect.height);
+                (
+                    top.min(left),
+                    top.min(right),
+                    bottom.min(right),
+                    bottom.min(left),
+                )
+            }
+        };
+
+        let shoulder = |r: f32, t: f64| -> f32 {
+            if r <= 0.0 {
+                0.0
+            } else {
+                (f64::from(r) * (1.0 + SHOULDER_EXTRA * t)) as f32
+            }
+        };
+
+        let (p_tl, p_tr, p_br, p_bl) = (
+            shoulder(tl, t_tl),
+            shoulder(tr, t_tr),
+            shoulder(br, t_br),
+            shoulder(bl, t_bl),
+        );
         let (x0, y0, x1, y1) = (rect.min_x(), rect.min_y(), rect.max_x(), rect.max_y());
-        let k = r * (1.0 - KAPPA);
         let p = Point::new;
-        self.move_to(p(x0 + r, y0))
-            .line_to(p(x1 - r, y0))
-            .cubic_to(p(x1 - k, y0), p(x1, y0 + k), p(x1, y0 + r))
-            .line_to(p(x1, y1 - r))
-            .cubic_to(p(x1, y1 - k), p(x1 - k, y1), p(x1 - r, y1))
-            .line_to(p(x0 + r, y1))
-            .cubic_to(p(x0 + k, y1), p(x0, y1 - k), p(x0, y1 - r))
-            .line_to(p(x0, y0 + r))
-            .cubic_to(p(x0, y0 + k), p(x0 + k, y0), p(x0 + r, y0))
-            .close()
+
+        let emit_corner = |path: &mut Path,
+                           vertex: Point,
+                           u_dir: (f64, f64),
+                           w_dir: (f64, f64),
+                           radius: f32,
+                           t: f64| {
+            if radius <= 0.0 {
+                return;
+            }
+            let pt = |u: f64, w: f64| {
+                Point::new(
+                    (f64::from(vertex.x) + u * u_dir.0 + w * w_dir.0) as f32,
+                    (f64::from(vertex.y) + u * u_dir.1 + w * w_dir.1) as f32,
+                )
+            };
+            let r = f64::from(radius);
+            if t <= 1e-4 {
+                let k = r * (1.0 - f64::from(KAPPA));
+                path.cubic_to(pt(k, 0.0), pt(0.0, k), pt(0.0, r));
+                return;
+            }
+
+            let beta = t * MAX_TRANSITION_RAD;
+            let (sin_b, cos_b) = beta.sin_cos();
+            let tan_half = (beta * 0.5).tan();
+            let u3 = r * (1.0 - sin_b);
+            let w3 = r * (1.0 - cos_b);
+            let c = r * tan_half;
+            let u2 = u3 + c * cos_b;
+            let b = 1.5 * c * c / (r * sin_b);
+            let u1 = u2 + b;
+            let extent = r * (1.0 + SHOULDER_EXTRA * t);
+
+            // Entry transition: curvature ramps smoothly from 0 on the straight edge to 1/r.
+            path.cubic_to(pt(u1, 0.0), pt(u2, 0.0), pt(u3, w3));
+
+            // Central circular arc spanning (90 deg - 2 * beta).
+            let arc_angle = std::f64::consts::FRAC_PI_2 - 2.0 * beta;
+            let h = (4.0 / 3.0) * r * (arc_angle * 0.25).tan();
+            path.cubic_to(
+                pt(u3 - h * cos_b, w3 + h * sin_b),
+                pt(w3 + h * sin_b, u3 - h * cos_b),
+                pt(w3, u3),
+            );
+
+            // Symmetric exit transition: curvature ramps from 1/r back to 0 on the next edge.
+            path.cubic_to(pt(0.0, u2), pt(0.0, u1), pt(0.0, extent));
+        };
+
+        self.move_to(p(x0 + p_tl, y0)).line_to(p(x1 - p_tr, y0));
+        emit_corner(self, p(x1, y0), (-1.0, 0.0), (0.0, 1.0), tr, t_tr);
+
+        self.line_to(p(x1, y1 - p_br));
+        emit_corner(self, p(x1, y1), (0.0, -1.0), (-1.0, 0.0), br, t_br);
+
+        self.line_to(p(x0 + p_bl, y1));
+        emit_corner(self, p(x0, y1), (1.0, 0.0), (0.0, -1.0), bl, t_bl);
+
+        self.line_to(p(x0, y0 + p_tl));
+        emit_corner(self, p(x0, y0), (0.0, 1.0), (1.0, 0.0), tl, t_tl);
+
+        self.close()
     }
 
     /// Adds a closed ellipse that fills `rect`, clockwise on screen from its rightmost point.
@@ -522,5 +665,95 @@ mod tests {
         let skewed = path.transform(crate::Transform2D::skew(45.0, 0.0).translated(2.0, 3.0));
         let end = skewed.current_point();
         assert!(near(end, p(12.0, 13.0)));
+    }
+
+    #[test]
+    fn continuous_rounded_rect_has_g2_entry_and_differs_from_circular() {
+        let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let radius = 20.0;
+
+        let mut circular = Path::new();
+        circular.add_rounded_rect(rect, radius);
+
+        let mut continuous = Path::new();
+        continuous.add_continuous_rounded_rect(rect, radius);
+
+        // Continuous corners emit 3 cubics per corner (12 total) vs 1 per corner (4 total).
+        let circ_cubics = circular
+            .segments()
+            .filter(|s| matches!(s, Segment::Cubic(..)))
+            .count();
+        let cont_cubics = continuous
+            .segments()
+            .filter(|s| matches!(s, Segment::Cubic(..)))
+            .count();
+        assert_eq!(circ_cubics, 4);
+        assert_eq!(cont_cubics, 12);
+
+        // First corner starts at shoulder extent ~1.528665 * r from the right edge on y = 0.
+        let segs: Vec<_> = continuous.segments().collect();
+        let Segment::Line(top_end) = segs[1] else {
+            panic!("expected top edge line");
+        };
+        let expected_shoulder = 100.0 - 20.0 * 1.528_665;
+        assert!((top_end.x - expected_shoulder).abs() < 0.01);
+        assert!((top_end.y - 0.0).abs() < 1e-4);
+
+        // Entry cubic has P0, P1, P2 collinear on y = 0 -> exact zero curvature at edge join.
+        let Segment::Cubic(c1, c2, join) = segs[2] else {
+            panic!("expected entry cubic");
+        };
+        assert!(c1.y.abs() < 1e-4 && c2.y.abs() < 1e-4);
+        assert!(top_end.x < c1.x && c1.x < c2.x && c2.x < join.x);
+        assert!(join.y > 0.0);
+
+        // At x = 80 (where circular corner still has y = 0), continuous corner is already curving
+        // smoothly inward, so (80.0, 0.1) is outside continuous but inside circular.
+        let probe = p(80.0, 0.1);
+        assert!(circular.contains(probe, FillRule::NonZero));
+        assert!(!continuous.contains(probe, FillRule::NonZero));
+
+        // Center and interior are strictly inside; bounds match the rectangle.
+        assert!(continuous.contains(p(50.0, 50.0), FillRule::NonZero));
+        assert!(!continuous.contains(p(1.0, 1.0), FillRule::NonZero));
+        let bounds = continuous.bounds();
+        assert!(near(p(bounds.x, bounds.y), p(0.0, 0.0)));
+        assert!(near(p(bounds.max_x(), bounds.max_y()), p(100.0, 100.0)));
+    }
+
+    #[test]
+    fn continuous_rounded_rect_clamps_smoothly_for_capsules_asymmetric_radii_and_bad_inputs() {
+        // Capsule / circle radius (r = min(w,h)/2) degenerates cleanly with no overlap.
+        let mut circle = Path::new();
+        circle.add_continuous_rounded_rect(Rect::new(0.0, 0.0, 40.0, 40.0), 20.0);
+        let bounds = circle.bounds();
+        assert!(near(p(bounds.width, bounds.height), p(40.0, 40.0)));
+        assert!(circle.contains(p(20.0, 20.0), FillRule::NonZero));
+
+        // Asymmetric radii: top corners continuous, bottom corners sharp.
+        let mut top_only = Path::new();
+        top_only.add_rounded_rect_radii(
+            Rect::new(0.0, 0.0, 100.0, 60.0),
+            crate::CornerRadii {
+                top_left: 16.0,
+                top_right: 16.0,
+                bottom_right: 0.0,
+                bottom_left: 0.0,
+            },
+            crate::CornerStyle::Continuous,
+        );
+        assert!(top_only.contains(p(1.0, 59.0), FillRule::NonZero));
+        assert!(!top_only.contains(p(1.0, 1.0), FillRule::NonZero));
+
+        // NaN / negative / infinite inputs never panic and produce finite points.
+        for radius in [-5.0, 0.0, f32::NAN, f32::INFINITY, 1000.0] {
+            let mut path = Path::new();
+            path.add_continuous_rounded_rect(Rect::new(0.0, 0.0, 50.0, 30.0), radius);
+            assert!(
+                path.points
+                    .iter()
+                    .all(|pt| pt.x.is_finite() && pt.y.is_finite())
+            );
+        }
     }
 }
