@@ -23,12 +23,22 @@ use web_sys::{
 };
 
 impl State {
-    /// A drag over the canvas: it begins, and is where it is.
+    /// A drag over the canvas: it begins, announces payload kinds, and updates where it is.
     fn drag_over(&self, event: &DragEvent) {
         drops::allow_drop(event);
 
         if !self.dragging.replace(true) {
+            self.drag_kinds.set((false, false));
             self.push(InputEvent::Drop(DropEvent::Begin));
+        }
+
+        let kinds = drops::payload_kinds(event);
+
+        if (kinds.0 || kinds.1) && self.drag_kinds.replace(kinds) != kinds {
+            self.push(InputEvent::Drop(DropEvent::Kinds {
+                files: kinds.0,
+                text: kinds.1,
+            }));
         }
 
         self.push(InputEvent::Drop(DropEvent::Position(self.position(event))));
@@ -305,12 +315,15 @@ impl State {
             .drag_over(&e));
         on!(canvas, "dragover", false, |s, e: DragEvent| s.drag_over(&e));
         on!(canvas, "dragleave", true, |s, _e: DragEvent| {
+            s.drag_kinds.set((false, false));
+
             if s.dragging.replace(false) {
                 s.push(InputEvent::Drop(DropEvent::Cancelled));
             }
         });
         on!(canvas, "drop", false, |s, e: DragEvent| {
             s.dragging.set(false);
+            s.drag_kinds.set((false, false));
             drops::dropped(&e, s.position(&e), s.shared.clone(), s.id);
         });
         on!(canvas, "pointerdown", true, |s, e: PointerEvent| s

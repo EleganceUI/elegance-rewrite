@@ -39,6 +39,8 @@ pub(super) struct State {
     pub(super) field: TextField,
     /// Something is dragged over the canvas from outside the page.
     pub(super) dragging: Cell<bool>,
+    /// Payload kinds last announced for the active drag (`files`, `text`).
+    pub(super) drag_kinds: Cell<(bool, bool)>,
     pub(super) clicks: RefCell<Clicks>,
     /// The DOM `pointer_id` of the primary active touch contact, if any.
     pub(super) primary_touch: Cell<Option<i32>>,
@@ -201,6 +203,7 @@ impl State {
             text_input: Cell::new(false),
             field,
             dragging: Cell::new(false),
+            drag_kinds: Cell::new((false, false)),
             clicks: RefCell::new(Clicks::default()),
             primary_touch: Cell::new(None),
             last_touch_pos: Cell::new((0.0, 0.0)),

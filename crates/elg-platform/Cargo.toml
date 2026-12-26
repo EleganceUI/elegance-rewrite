@@ -43,6 +43,8 @@ web-sys = { workspace = true, features = [
     "CssStyleDeclaration",
     "Document",
     "DataTransfer",
+    "DataTransferItem",
+    "DataTransferItemList",
     "DomRect",
     "DragEvent",
     "Element",

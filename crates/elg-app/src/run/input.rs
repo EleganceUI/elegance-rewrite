@@ -162,6 +162,10 @@ impl Run<'_> {
             let live = &mut self.live[index];
             let handle = live.handle.clone();
 
+            if let InputEvent::Drop(drop) = &event {
+                live.state.facts.note_drop(drop);
+            }
+
             run_app_code(AppCode::EventHandler, || {
                 needs_frame = live.content.input(&handle, &event);
 

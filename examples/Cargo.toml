@@ -140,6 +140,11 @@ path = "core-elements.rs"
 name = "multi-window"
 path = "multi-window.rs"
 
+# OS file drag-and-drop: drop zones with live targeting, window-level drag overlay, and app-wide fallback.
+[[example]]
+name = "file-drop"
+path = "file-drop.rs"
+
 [lints]
 workspace = true
 

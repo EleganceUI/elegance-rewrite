@@ -168,3 +168,139 @@ fn when_both_take_files_the_innermost_is_the_one_that_has_them() {
     );
     assert!(log.borrow().iter().all(|line| !line.starts_with("outer")));
 }
+
+#[test]
+fn moving_across_sibling_and_nested_drop_zones_dynamically_retargets_and_updates_is_targeted() {
+    use elg_reactive::State;
+    use elg_ui::{HStack, Rectangle};
+
+    let left_hover = State::new(false);
+    let right_hover = State::new(false);
+    let inner_hover = State::new(false);
+    let log = Log::default();
+    let (l_log, r_log, i_log) = (log.clone(), log.clone(), log.clone());
+
+    let left = Rectangle.frame(40.0, 40.0).on_drop(
+        DropOptions::new()
+            .is_targeted(left_hover)
+            .files(move |files, _| l_log.borrow_mut().push(format!("left {}", files.len()))),
+    );
+    let inner = Rectangle.frame(20.0, 20.0).on_drop(
+        DropOptions::new()
+            .is_targeted(inner_hover)
+            .files(move |files, _| i_log.borrow_mut().push(format!("inner {}", files.len()))),
+    );
+    let right = elg_ui::ZStack::new()
+        .child(Rectangle.frame(40.0, 40.0))
+        .child(inner)
+        .frame(40.0, 40.0)
+        .on_drop(
+            DropOptions::new()
+                .is_targeted(right_hover)
+                .files(move |files, _| r_log.borrow_mut().push(format!("right {}", files.len()))),
+        );
+    // HStack of 40+40 = 80 wide, 40 tall, centered in 100x100 -> x in [10, 90], y in [30, 70].
+    // Left is x in [10, 50], Right is x in [50, 90], Inner is centered in Right -> x in [60, 80], y in [40, 60].
+    let view = HStack::new().spacing(0.0).child(left).child(right);
+    let mut window = Window::new(view);
+
+    drag(&mut window, (25.0, 50.0), &["a.txt"]);
+    assert!(left_hover.get());
+    assert!(!right_hover.get());
+    assert!(!inner_hover.get());
+
+    // Move onto Right (outside Inner).
+    drop_event(&mut window, DropEvent::Position((55.0, 50.0)));
+    assert!(!left_hover.get());
+    assert!(right_hover.get());
+    assert!(!inner_hover.get());
+
+    // Move onto Inner (nested inside Right).
+    drop_event(&mut window, DropEvent::Position((70.0, 50.0)));
+    assert!(!left_hover.get());
+    assert!(!right_hover.get());
+    assert!(inner_hover.get());
+
+    // Drop on Inner: binding resets to false and Inner receives the files.
+    drop_event(&mut window, DropEvent::Complete);
+    assert!(!left_hover.get());
+    assert!(!right_hover.get());
+    assert!(!inner_hover.get());
+    assert_eq!(*log.borrow(), ["inner 1"]);
+
+    // Cancel also clears is_targeted.
+    drag(&mut window, (25.0, 50.0), &["b.txt"]);
+    assert!(left_hover.get());
+    drop_event(&mut window, DropEvent::Cancelled);
+    assert!(!left_hover.get());
+}
+
+#[test]
+fn pending_payload_kinds_activate_hover_targeting_before_files_or_text_arrive() {
+    use elg_reactive::State;
+
+    let file_hover = State::new(false);
+    let text_hover = State::new(false);
+    let log = Log::default();
+    let f_log = log.clone();
+    let t_log = log.clone();
+
+    let inner = common::square().on_drop(
+        DropOptions::new()
+            .is_targeted(file_hover)
+            .files(move |files, _| f_log.borrow_mut().push(format!("files {}", files.len()))),
+    );
+    let outer = inner.frame(50.0, 50.0).on_drop(
+        DropOptions::new()
+            .is_targeted(text_hover)
+            .text(move |t, _| t_log.borrow_mut().push(format!("text {t}"))),
+    );
+    let mut window = Window::new(outer);
+
+    // Web-style file drag: Kinds arrives before any DropEvent::File.
+    drop_event(&mut window, DropEvent::Begin);
+    drop_event(
+        &mut window,
+        DropEvent::Kinds {
+            files: true,
+            text: false,
+        },
+    );
+    drop_event(&mut window, DropEvent::Position((40.0, 60.0)));
+    assert!(file_hover.get());
+    assert!(!text_hover.get());
+
+    // Leaving clears hover targeting.
+    drop_event(&mut window, DropEvent::Position((5.0, 5.0)));
+    assert!(!file_hover.get());
+
+    // Re-entering re-activates hover targeting.
+    drop_event(&mut window, DropEvent::Position((40.0, 60.0)));
+    assert!(file_hover.get());
+
+    // Cancelling clears hover targeting.
+    drop_event(&mut window, DropEvent::Cancelled);
+    assert!(!file_hover.get());
+
+    // Web-style text-only drag targets the text zone and not the file zone.
+    drop_event(&mut window, DropEvent::Begin);
+    drop_event(
+        &mut window,
+        DropEvent::Kinds {
+            files: false,
+            text: true,
+        },
+    );
+    drop_event(&mut window, DropEvent::Position((40.0, 60.0)));
+    assert!(!file_hover.get());
+    assert!(text_hover.get());
+
+    drop_event(&mut window, DropEvent::Cancelled);
+    assert!(!text_hover.get());
+    assert!(log.borrow().is_empty());
+}
+
+#[test]
+fn window_ref_none_reports_not_dragging_files() {
+    assert!(!elg_ui::WindowRef::none().is_dragging_files());
+}

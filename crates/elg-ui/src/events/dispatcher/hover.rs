@@ -4,15 +4,27 @@ use super::*;
 
 impl EventDispatcher {
     pub(super) fn hover_again(&mut self) -> bool {
+        let mut redraw = false;
+
+        if self.dropping.active {
+            let before = self.dropping.target.as_ref().map(|(id, _)| *id);
+
+            self.retarget_here();
+
+            if self.dropping.target.as_ref().map(|(id, _)| *id) != before {
+                redraw = true;
+            }
+        }
+
         if !self.pointer_inside {
-            return false;
+            return redraw;
         }
 
         let path = self.path_at(self.last_location);
 
         let in_press = self.in_press();
 
-        self.update_hover(&path, in_press)
+        redraw | self.update_hover(&path, in_press)
     }
 
     pub(super) fn update_hover(&mut self, path: &[EventTarget], in_press: bool) -> bool {

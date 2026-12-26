@@ -11,17 +11,29 @@ impl EventDispatcher {
         match event {
             DropEvent::Begin => {
                 self.retarget(None);
-                self.dropping = DropSession::default();
+                self.dropping = DropSession {
+                    active: true,
+                    ..DropSession::default()
+                };
+            }
+            DropEvent::Kinds { files, text } => {
+                self.dropping.active = true;
+                self.dropping.expect_files = *files;
+                self.dropping.expect_text = *text;
+                self.retarget_here();
             }
             DropEvent::Position((x, y)) => {
+                self.dropping.active = true;
                 self.dropping.location = Point::new(*x, *y);
                 self.retarget_here();
             }
             DropEvent::File(path) => {
+                self.dropping.active = true;
                 self.dropping.files.push(path.clone());
                 self.retarget_here();
             }
             DropEvent::Text(text) => {
+                self.dropping.active = true;
                 self.dropping.text = Some(text.clone());
                 self.retarget_here();
             }
@@ -78,18 +90,35 @@ impl EventDispatcher {
         binding: Option<&crate::events::drop::DropBinding>,
         targeted: bool,
     ) {
-        if let Some(action) = binding.and_then(|binding| binding.targeted.clone()) {
+        let Some(binding) = binding else {
+            return;
+        };
+
+        if let Some(is_targeted) = binding.is_targeted {
+            is_targeted.set(targeted);
+        }
+
+        if let Some(action) = binding.targeted.clone() {
             run_app_code(AppCode::EventHandler, || action(targeted));
         }
     }
 
     /// The view under `location` that takes what is dragged: the innermost that takes files if
-    /// there are files and one does, else the innermost that takes text.
+    /// there are files (or the platform reported pending files) and one does, else the innermost
+    /// that takes text. Root-wrapping handlers (such as `App::on_drop`) act as fallbacks outside
+    /// every view in the window.
     pub(super) fn drop_target_at(
         &self,
         location: Point,
     ) -> Option<(ElementId, crate::events::drop::DropBinding)> {
-        let ids = self.tree.hit_test(self.root, location);
+        let mut ids = self
+            .tree
+            .parent(self.root)
+            .map(|id| self.ancestor_ids(id))
+            .unwrap_or_default();
+
+        ids.extend(self.tree.hit_test(self.root, location));
+
         let takes = |wants: fn(&crate::events::drop::DropBinding) -> bool| {
             ids.iter().rev().find_map(|id| {
                 let binding = self.tree.event_target(*id)?.drop_binding()?;
@@ -97,14 +126,14 @@ impl EventDispatcher {
                 wants(&binding).then_some((*id, binding))
             })
         };
-        let files = (!self.dropping.files.is_empty())
+        let has_files = !self.dropping.files.is_empty() || self.dropping.expect_files;
+        let has_text = self.dropping.text.is_some() || self.dropping.expect_text;
+        let files = has_files
             .then(|| takes(|binding| binding.files.is_some()))
             .flatten();
 
         files.or_else(|| {
-            self.dropping
-                .text
-                .is_some()
+            has_text
                 .then(|| takes(|binding| binding.text.is_some()))
                 .flatten()
         })

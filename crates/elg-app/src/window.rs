@@ -594,6 +594,15 @@ impl WindowHandle {
             .is_some_and(|state| state.facts.active())
     }
 
+    /// Whether files from outside the app are currently being dragged over this window. False for
+    /// a handle to no window or a window that has closed. Effects and computed values that read it
+    /// run again when files enter, leave, are cancelled, or are dropped.
+    pub fn is_dragging_files(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.facts.dragging_files())
+    }
+
     /// What the frame of the window is, as the window was asked for.
     pub fn title_bar(&self) -> TitleBar {
         self.state

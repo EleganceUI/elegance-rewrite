@@ -186,11 +186,17 @@ impl Translator {
 
                 state.position = position;
 
-                vec![InputEvent::PointerMoved {
+                let mut events = vec![InputEvent::PointerMoved {
                     position,
                     modifiers: self.modifiers,
                     source: PointerSource::Mouse,
-                }]
+                }];
+
+                if state.hovering {
+                    events.push(InputEvent::Drop(DropEvent::Position(position)));
+                }
+
+                events
             }
             WindowEvent::Touch(touch) => self.touch(window, scale, touch, now),
             WindowEvent::Focused(false) => {
@@ -220,7 +226,8 @@ impl Translator {
                     events.push(InputEvent::Drop(DropEvent::Begin));
                 }
 
-                // The window system tells no place for the files, but the pointer is where it was.
+                // Use the latest pointer position reported for the window (updated by CursorMoved
+                // during active file drags).
                 events.push(InputEvent::Drop(DropEvent::Position(known.position)));
                 events.push(InputEvent::Drop(DropEvent::File(path.clone())));
 
@@ -1037,6 +1044,72 @@ mod tests {
 
         // What was dragged is not given up when it was dropped.
         assert!(all(&mut t, &WindowEvent::HoveredFileCancelled).is_empty());
+    }
+
+    #[test]
+    fn cursor_moves_during_file_hover_emit_live_drop_positions_and_stop_after_cancel_or_drop() {
+        let mut t = Translator::default();
+
+        // Moving before hover only emits PointerMoved.
+        assert_eq!(
+            t.translate(WINDOW, 2.0, &moved(20.0, 40.0), 0.0),
+            [InputEvent::PointerMoved {
+                position: (10.0, 20.0),
+                modifiers: Modifiers::default(),
+                source: PointerSource::Mouse,
+            }]
+        );
+
+        t.translate(WINDOW, 2.0, &WindowEvent::HoveredFile("a.txt".into()), 0.0);
+
+        // Moving during hover emits PointerMoved and DropEvent::Position in logical points.
+        let during = t.translate(WINDOW, 2.0, &moved(100.0, 160.0), 0.0);
+
+        assert_eq!(
+            during,
+            [
+                InputEvent::PointerMoved {
+                    position: (50.0, 80.0),
+                    modifiers: Modifiers::default(),
+                    source: PointerSource::Mouse,
+                },
+                InputEvent::Drop(DropEvent::Position((50.0, 80.0))),
+            ]
+        );
+
+        // Dropping uses the latest cursor position and ends hover tracking.
+        let dropped = t.translate(WINDOW, 2.0, &dropped_file("a.txt"), 0.0);
+
+        assert_eq!(
+            dropped,
+            [
+                InputEvent::Drop(DropEvent::Begin),
+                InputEvent::Drop(DropEvent::Position((50.0, 80.0))),
+                InputEvent::Drop(DropEvent::File("a.txt".into())),
+            ]
+        );
+
+        // Moving after drop no longer emits DropEvent::Position.
+        assert_eq!(
+            t.translate(WINDOW, 2.0, &moved(120.0, 180.0), 0.0),
+            [InputEvent::PointerMoved {
+                position: (60.0, 90.0),
+                modifiers: Modifiers::default(),
+                source: PointerSource::Mouse,
+            }]
+        );
+
+        // Cancelling also stops DropEvent::Position emission.
+        t.translate(WINDOW, 1.0, &WindowEvent::HoveredFile("b.txt".into()), 0.0);
+        t.translate(WINDOW, 1.0, &WindowEvent::HoveredFileCancelled, 0.0);
+        assert_eq!(
+            t.translate(WINDOW, 1.0, &moved(30.0, 40.0), 0.0),
+            [InputEvent::PointerMoved {
+                position: (30.0, 40.0),
+                modifiers: Modifiers::default(),
+                source: PointerSource::Mouse,
+            }]
+        );
     }
 
     fn touch_event(id: u64, phase: TouchPhase, x: f64, y: f64) -> WindowEvent {

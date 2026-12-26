@@ -21,6 +21,32 @@ pub(super) fn allow_drop(event: &DragEvent) {
     }
 }
 
+/// What payload kinds (files, text) a browser drag event reports via `DataTransfer.types` and
+/// `DataTransfer.items` before the drop occurs.
+pub(super) fn payload_kinds(event: &DragEvent) -> (bool, bool) {
+    let Some(data) = event.data_transfer() else {
+        return (false, false);
+    };
+
+    let types_array = data.types();
+    let types: Vec<String> = (0..types_array.length())
+        .filter_map(|index| types_array.get(index).as_string())
+        .collect();
+    let type_refs: Vec<&str> = types.iter().map(String::as_str).collect();
+
+    let items_list = data.items();
+    let items: Vec<(String, String)> = (0..items_list.length())
+        .filter_map(|index| items_list.get(index))
+        .map(|item| (item.kind(), item.type_()))
+        .collect();
+    let item_refs: Vec<(&str, &str)> = items
+        .iter()
+        .map(|(kind, mime)| (kind.as_str(), mime.as_str()))
+        .collect();
+
+    crate::web::translate::drop_kinds_from_dom(&type_refs, &item_refs)
+}
+
 /// What a drop at `position` carries, told once its files are read.
 pub(super) fn dropped(
     event: &DragEvent,
@@ -31,6 +57,11 @@ pub(super) fn dropped(
     event.prevent_default();
 
     let Some(data) = event.data_transfer() else {
+        shared.push(Event::Input {
+            window,
+            event: InputEvent::Drop(DropEvent::Cancelled),
+        });
+
         return;
     };
     let text = data

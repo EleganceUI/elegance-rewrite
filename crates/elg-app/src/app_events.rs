@@ -1,7 +1,7 @@
 //! The events of all windows of an app, as handlers of the app hear them.
 
 use crate::App;
-use elg_ui::{EventExt, KeyEvent, Keymap, PointerEvent, ScrollEvent, View};
+use elg_ui::{DropExt, DropOptions, EventExt, KeyEvent, Keymap, PointerEvent, ScrollEvent, View};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -221,5 +221,51 @@ impl App {
             });
 
         self
+    }
+
+    /// Takes files or text dragged from outside the app onto any window when no inner view handles
+    /// that kind of drop, with locations in window points from the top left corner of the window.
+    ///
+    /// Throws a usage error if the app is already running or if `options` takes neither files nor
+    /// text. Use `eleganceui::desktop::read_file` to read dropped file paths across desktop and
+    /// web.
+    ///
+    /// ```no_run
+    /// # use elg_app::App;
+    /// # use elg_ui::DropOptions;
+    /// let app = App::new();
+    ///
+    /// app.on_drop(DropOptions::new().files(|files, at| {
+    ///     let _ = (files, at);
+    /// }));
+    /// ```
+    pub fn on_drop(&self, options: DropOptions) -> &Self {
+        let events = self.events_to_set();
+
+        if !options.accepts_files() && !options.accepts_text() {
+            elg_core::throw_usage("App::on_drop: the options take neither files nor text");
+        }
+
+        events
+            .0
+            .around
+            .borrow_mut()
+            .push(Rc::new(move |view| view.on_drop(options.clone())));
+
+        self
+    }
+
+    /// The same as [`on_drop`](Self::on_drop), configuring a fresh [`DropOptions`].
+    ///
+    /// ```no_run
+    /// # use elg_app::App;
+    /// let app = App::new();
+    ///
+    /// app.on_drop_with(|o| o.files(|files, at| {
+    ///     let _ = (files, at);
+    /// }));
+    /// ```
+    pub fn on_drop_with(&self, options: impl FnOnce(DropOptions) -> DropOptions) -> &Self {
+        self.on_drop(options(DropOptions::default()))
     }
 }
