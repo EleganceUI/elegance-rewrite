@@ -2,6 +2,7 @@
 
 pub(crate) mod container;
 pub(crate) mod layout_value;
+pub(crate) mod matched_geometry;
 pub(crate) mod modifiers;
 pub(crate) mod size_observer;
 
@@ -316,11 +317,12 @@ impl<'a> Layout<'a> {
                 break;
             };
 
-            if let Some(kind) = &content.kind {
-                let offset = kind.content_offset();
+            let offset = match &content.kind {
+                Some(kind) => kind.content_offset(),
+                None => content.taken_offset,
+            };
 
-                shift = Point::new(shift.x + offset.x, shift.y + offset.y);
-            }
+            shift = Point::new(shift.x + offset.x, shift.y + offset.y);
 
             above = content.parent;
         }
@@ -331,6 +333,122 @@ impl<'a> Layout<'a> {
     /// How far what is inside the element is drawn from where it was laid out, by the element alone.
     pub(crate) fn content_offset(&self, id: ElementId) -> Point {
         self.tree.content_offset(id)
+    }
+
+    /// Updates the cached content offset of `id` while its `ElementKind` is taken out during
+    /// layout, so descendants calling [`drawn_shift`](Self::drawn_shift) see the current offset.
+    pub(crate) fn set_taken_offset(&mut self, id: ElementId, offset: Point) {
+        if let Some(content) = self.tree.get_mut(id) {
+            content.taken_offset = offset;
+        }
+    }
+
+    /// The animation of the nearest `animation` modifier around `id` that fired in this update.
+    pub(crate) fn implicit_animation(&self, id: ElementId) -> Option<Rc<Animation>> {
+        self.tree.implicit_animation(id)
+    }
+
+    /// Whether the layout of `id` glides when animated.
+    pub(crate) fn animates_layout(&self, id: ElementId) -> bool {
+        self.tree.animates_layout(id)
+    }
+
+    /// Places `id` and its subtree without starting layout animations.
+    pub(crate) fn place_snapping(
+        &mut self,
+        id: ElementId,
+        position: Point,
+        proposal: ProposedSize,
+    ) {
+        let prev = self.tree.snap_layout;
+
+        self.tree.snap_layout = true;
+
+        let result = catch_unwind(AssertUnwindSafe(|| self.place(id, position, proposal)));
+
+        self.tree.snap_layout = prev;
+
+        if let Err(payload) = result {
+            resume_unwind(payload);
+        }
+    }
+
+    /// Starts a matched-geometry animation on `root` and its placed descendants from `start` to
+    /// `target`, mapping each descendant's placed target proportionally into `start`.
+    pub(crate) fn seed_matched_animation(
+        &mut self,
+        root: ElementId,
+        start: Rect,
+        target: Rect,
+        animation: &Animation,
+    ) {
+        let mut stack = vec![root];
+
+        while let Some(id) = stack.pop() {
+            let children = {
+                let Some(content) = self.tree.get_mut(id) else {
+                    continue;
+                };
+
+                // Preserve any inner matched-geometry subtree that already started its own motion.
+                if id != root
+                    && content.layout.shown.animating()
+                    && content
+                        .kind
+                        .as_ref()
+                        .is_some_and(|kind| kind.name() == "MatchedGeometry")
+                {
+                    continue;
+                }
+
+                if content.layout.placed {
+                    let frame = content.layout.frame;
+                    let from = map_rect(frame, target, start);
+
+                    if finite(from) && finite(frame) {
+                        content.layout.shown.set(from, None);
+                        content.layout.shown.set(frame, Some(animation));
+                    }
+                }
+
+                content.children.clone()
+            };
+
+            stack.extend(children);
+        }
+    }
+
+    /// Animates `root` and its placed descendants from their current drawn frames toward
+    /// `dest_root`, proportional to the mapping from `current_root` to `dest_root`.
+    pub(crate) fn animate_subtree_between(
+        &mut self,
+        root: ElementId,
+        current_root: Rect,
+        dest_root: Rect,
+        animation: &Animation,
+    ) {
+        let mut stack = vec![root];
+
+        while let Some(id) = stack.pop() {
+            let children = {
+                let Some(content) = self.tree.get_mut(id) else {
+                    continue;
+                };
+
+                if content.layout.placed {
+                    let current = content.layout.shown.current();
+                    let dest = map_rect(current, current_root, dest_root);
+
+                    if finite(current) && finite(dest) {
+                        content.layout.shown.set(dest, Some(animation));
+                    }
+                }
+
+                content.children.clone()
+            };
+
+            stack.extend(children);
+        }
     }
 
     /// Whether the hit test that is going on looks for what a scroll or a pinch goes to.
@@ -569,7 +687,7 @@ impl<'a> Layout<'a> {
         }
 
         let (placed, before, from) = (state.placed, state.frame, state.shown.current());
-        let animated = placed && !snap && finite(target) && finite(from);
+        let animated = !self.tree.snap_layout && placed && !snap && finite(target) && finite(from);
         let animation = layout_animation()
             .or_else(|| self.tree.implicit_animation(id))
             .filter(|_| animated)
@@ -640,6 +758,31 @@ impl<'a> Layout<'a> {
             self.move_along(child, by, animation);
         }
     }
+}
+
+/// Maps `rect` from `from_container` into `to_container` proportionally.
+fn map_rect(rect: Rect, from_container: Rect, to_container: Rect) -> Rect {
+    if rect == from_container {
+        return to_container;
+    }
+
+    let sx = if from_container.width > 0.0 {
+        to_container.width / from_container.width
+    } else {
+        1.0
+    };
+    let sy = if from_container.height > 0.0 {
+        to_container.height / from_container.height
+    } else {
+        1.0
+    };
+
+    Rect::new(
+        to_container.x + (rect.x - from_container.x) * sx,
+        to_container.y + (rect.y - from_container.y) * sy,
+        rect.width * sx,
+        rect.height * sy,
+    )
 }
 
 /// Whether every number of the rectangle is one a drawing can use.

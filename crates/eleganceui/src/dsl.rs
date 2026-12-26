@@ -43,6 +43,12 @@ impl<F: Fn() -> String + 'static> IntoProp<String> for Interpolated<F> {
     }
 }
 
+impl<F: Fn() -> String + 'static> IntoProp<elg_ui::ItemKey> for Interpolated<F> {
+    fn into_prop(self) -> Prop<elg_ui::ItemKey> {
+        Prop::from_fn(move || elg_ui::ItemKey::Text((self.0)()))
+    }
+}
+
 impl<F: Fn() -> String + 'static> IntoLabel for Interpolated<F> {
     fn into_label(self) -> View {
         Text::new(self).into_view()
