@@ -365,9 +365,58 @@ impl<T: Interpolate> ValueTimeline<T> {
         self.push(KeyframeSegment::Move { target })
     }
 
+    /// Starting value at `t = 0`.
+    pub fn initial(&self) -> &T {
+        &self.initial
+    }
+
+    /// Whether the timeline has no segments.
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
     /// Total duration in seconds.
     pub fn duration(&self) -> f64 {
         self.segments.iter().map(KeyframeSegment::duration).sum()
+    }
+
+    /// Evaluates the timeline at `elapsed` seconds under `playback`, returning
+    /// `(value, still_animating)`.
+    pub fn sample_playback(&self, elapsed: f64, playback: KeyframePlayback) -> (T, bool) {
+        let length = self.duration();
+
+        if self.segments.is_empty() || !elapsed.is_finite() {
+            return (self.value(0.0), false);
+        }
+
+        let schedule = PlaybackSchedule {
+            delay: finite_duration(playback.delay),
+            plays: playback.plays,
+            autoreverses: playback.autoreverses,
+        };
+
+        if length <= 0.0 && elapsed >= schedule.delay {
+            return (self.value(0.0), playback.plays < 0);
+        }
+
+        match schedule.position(elapsed, length) {
+            PlaybackPosition::BeforeStart => (self.value(0.0), true),
+            PlaybackPosition::SinglePlay { t, finished } => (self.value(t.min(length)), !finished),
+            PlaybackPosition::Cycle { local, reversed } => {
+                let sample_time = if reversed {
+                    (length - local).max(0.0)
+                } else {
+                    local
+                };
+
+                (self.value(sample_time), true)
+            }
+            PlaybackPosition::Finished { at_start } => {
+                let end_time = if at_start { 0.0 } else { length };
+
+                (self.value(end_time), false)
+            }
+        }
     }
 
     /// Evaluates the timeline at `time` seconds.
@@ -733,5 +782,35 @@ mod tests {
         let jumped = ValueTimeline::new(0.0_f32).jump(42.0).linear(100.0, 1.0);
         assert!(near(jumped.value(0.0), 42.0));
         assert!(near(jumped.value(0.5), 71.0));
+    }
+
+    #[test]
+    fn value_timeline_sample_playback_supports_delay_repeating_and_autoreverse() {
+        let wave = ValueTimeline::new(0.2_f32).linear(0.8, 1.0);
+        let opts = KeyframePlayback {
+            delay: 0.5,
+            plays: 2,
+            autoreverses: true,
+        };
+
+        let (before, anim) = wave.sample_playback(0.25, opts);
+        assert!(near(before, 0.2) && anim);
+
+        let (forward, anim) = wave.sample_playback(1.0, opts);
+        assert!(near(forward, 0.5) && anim);
+
+        let (reverse, anim) = wave.sample_playback(2.0, opts);
+        assert!(near(reverse, 0.5) && anim);
+
+        let (done, anim) = wave.sample_playback(3.0, opts);
+        assert!(near(done, 0.2) && !anim);
+
+        let forever = KeyframePlayback {
+            delay: 0.0,
+            plays: -1,
+            autoreverses: false,
+        };
+        let (looped, anim) = wave.sample_playback(5.5, forever);
+        assert!(near(looped, 0.5) && anim);
     }
 }

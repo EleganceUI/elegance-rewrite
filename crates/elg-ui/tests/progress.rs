@@ -364,3 +364,63 @@ fn a_fraction_that_is_not_a_number_is_none_of_the_way() {
 
     assert_eq!(rects(&commands).len(), 1, "a track and no fill");
 }
+
+#[test]
+fn circular_progress_style_configures_indeterminate_sweep_and_period() {
+    let clock = Clock::start();
+    let style = CircularProgressStyle::new().sweep(0.5).period(2.0);
+    let shown = Shown::new(Progress::indeterminate().into_view().progress_style(style));
+    let arc_bounds = |commands: &[Command]| match &commands[1] {
+        Command::Path(path) => path.bounds,
+        other => panic!("{other:?}"),
+    };
+
+    let (start_cmds, animating) = shown.painted(None);
+    assert!(animating);
+    let start = arc_bounds(&start_cmds);
+
+    // Half-turn sweep spans almost the full diameter vertically from top to bottom.
+    assert!(start.height > 18.0, "expected half-turn arc: {start:?}");
+
+    // With period 2.0s, advancing 1.0s rotates by half a turn (different from start), and another
+    // 1.0s returns to the starting position.
+    clock.advance(1.0);
+    let (half_cmds, _) = shown.painted(None);
+    let half = arc_bounds(&half_cmds);
+    assert!(
+        (start.x - half.x).abs() > 4.0,
+        "halfway through a 2s period should move across the ring: {start:?} vs {half:?}"
+    );
+
+    clock.advance(1.0);
+    let (full_cmds, _) = shown.painted(None);
+    let full = arc_bounds(&full_cmds);
+    assert!(
+        (start.x - full.x).abs() < 0.01 && (start.y - full.y).abs() < 0.01,
+        "full 2s period should return to start: {start:?} vs {full:?}"
+    );
+}
+
+#[test]
+fn circular_progress_style_handles_clamped_and_non_finite_sweep_and_period() {
+    // Zero sweep draws only the track.
+    let zero_sweep = Shown::new(
+        Progress::indeterminate()
+            .into_view()
+            .progress_style(CircularProgressStyle::new().sweep(0.0)),
+    );
+    let (commands, _) = zero_sweep.painted(None);
+    assert_eq!(commands.len(), 1, "zero sweep draws track only");
+
+    // Non-finite sweep and non-positive/non-finite period fall back cleanly to defaults.
+    let bad = Shown::new(
+        Progress::indeterminate().into_view().progress_style(
+            CircularProgressStyle::new()
+                .sweep(f32::NAN)
+                .period(f64::NAN),
+        ),
+    );
+    let (commands, animating) = bad.painted(None);
+    assert!(animating);
+    assert_eq!(commands.len(), 2, "falls back to default arc");
+}

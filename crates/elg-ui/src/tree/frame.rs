@@ -23,6 +23,15 @@ pub fn build_frame(
     scale: f32,
     background: Color,
 ) -> Frame {
+    let _tick_layout = if tree.tick_frame() {
+        elg_reactive::flush_effects();
+
+        elg_animation::take_flush_animation()
+            .map(|animation| elg_animation::LayoutAnimationScope::new(Some(animation)))
+    } else {
+        None
+    };
+
     let proposal = ProposedSize {
         width: Some(size.width),
         height: Some(size.height),

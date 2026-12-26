@@ -14,7 +14,7 @@
 //! views of the block with it; `(Cached(MyLayout { .. })) { children }` does so for a
 //! [`CachedLayout`](elg_ui::CachedLayout) (see `layout.rs`).
 
-use elg_reactive::{Binding, Computed, State};
+use elg_reactive::{Binding, Computed, Signal, State};
 use elg_ui::{ForEach, If, IntoLabel, IntoProp, IntoView, Prop, Text, VStack, View};
 use std::rc::Rc;
 
@@ -83,6 +83,14 @@ impl<T: 'static> ReadReactive for Reader<'_, Computed<T>> {
 }
 
 impl<T: Clone + 'static> ReadReactive for Reader<'_, Binding<T>> {
+    type Value = T;
+
+    fn elg_with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        f(&self.0.get())
+    }
+}
+
+impl<T: 'static> ReadReactive for Reader<'_, Signal<T>> {
     type Value = T;
 
     fn elg_with<R>(&self, f: impl FnOnce(&T) -> R) -> R {

@@ -70,7 +70,7 @@ pub use controls::picker::{
 };
 pub use controls::progress::{
     AnyProgressStyle, CircularProgressStyle, DefaultProgressStyle, LinearProgressStyle, Progress,
-    ProgressConfiguration, ProgressExt, ProgressStyle, ProgressStyleKey, RING_PERIOD,
+    ProgressConfiguration, ProgressExt, ProgressStyle, ProgressStyleKey, RING_PERIOD, RING_SWEEP,
 };
 pub use controls::range_slider::{
     AnyRangeSliderStyle, KnobRangeSliderStyle, RangeSlider, RangeSliderConfiguration,
@@ -181,6 +181,9 @@ pub use graphics::raster::{
 };
 pub use graphics::shapes::{
     Capsule, Circle, IntoShape, PathShapeOptions, Rectangle, Shape, ShapeExt,
+};
+pub use graphics::timeline::{
+    PhaseAnimator, ReducedMotionKey, TimelineContext, TimelineView, ValueKeyframeAnimator,
 };
 pub use graphics::video::{CameraView, GpuImageView, VideoControls, VideoFeedView, VideoView};
 pub use keymap::{KeyBinding, KeyContext, KeySequence, Keymap, KeymapError};

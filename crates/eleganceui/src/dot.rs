@@ -26,7 +26,9 @@
 #![allow(non_camel_case_types)]
 
 use eleganceui_macros::dots;
-use elg_animation::{Animation, KeyframeProperty, Spring, Transition};
+use elg_animation::{
+    Animation, KeyframeProperty, ReducedMotionPolicy, Spring, TimelineSchedule, Transition,
+};
 use elg_geometry::{
     Alignment, Axis, Edges, FillRule, HorizontalAlignment, LineCap, LineJoin, VerticalAlignment,
 };
@@ -309,6 +311,10 @@ dots! {
     skew_y { KeyframeProperty => KeyframeProperty::SkewY }
     blur { KeyframeProperty => KeyframeProperty::Blur }
     slide { Transition => Transition::slide(), PageTransition => PageTransition::Slide }
+    animation { TimelineSchedule => TimelineSchedule::animation() }
+    pause_animation { ReducedMotionPolicy => ReducedMotionPolicy::PauseAnimation }
+    pause_all { ReducedMotionPolicy => ReducedMotionPolicy::PauseAll }
+    run_normally { ReducedMotionPolicy => ReducedMotionPolicy::RunNormally }
 
     // Blend modes.
     normal { BlendMode => BlendMode::Normal, GesturePriority => GesturePriority::Normal }

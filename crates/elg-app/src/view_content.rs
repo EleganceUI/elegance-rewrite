@@ -530,6 +530,12 @@ impl ViewContent {
 }
 
 impl WindowContent for ViewContent {
+    fn tick_frame(&mut self) {
+        if self.tree.tick_frame() {
+            flush_effects();
+        }
+    }
+
     fn build(&mut self, request: &FrameRequest) -> Built {
         elg_core::elg_zone!("content build (mount, update, layout, paint)");
 
