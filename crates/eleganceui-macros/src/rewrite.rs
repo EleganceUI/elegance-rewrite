@@ -331,20 +331,40 @@ fn respan(tokens: TokenStream, span: proc_macro2::Span) -> TokenStream {
         .collect()
 }
 
-/// Splits a parenthesized argument list at top-level commas (keeping turbofish generics whole).
+/// Splits a parenthesized argument list at top-level commas (keeping turbofish generics and
+/// multi-argument closure parameter lists whole).
 pub fn split_commas(tokens: TokenStream) -> Vec<TokenStream> {
     let mut parts = Vec::new();
     let mut current = TokenStream::new();
     let mut angle_depth = 0usize;
+    let mut in_closure_params = false;
     let mut prev_colons = false;
     let mut prev_dash_joint = false;
-    for token in tokens {
+    let mut prev_starts_closure = true;
+    let mut iter = tokens.into_iter().peekable();
+
+    while let Some(token) = iter.next() {
         match &token {
-            TokenTree::Punct(p) if p.as_char() == ',' && angle_depth == 0 => {
+            TokenTree::Punct(p) if p.as_char() == ',' && angle_depth == 0 && !in_closure_params => {
                 parts.push(std::mem::take(&mut current));
                 prev_colons = false;
                 prev_dash_joint = false;
+                prev_starts_closure = true;
                 continue;
+            }
+            TokenTree::Punct(p) if p.as_char() == '|' && angle_depth == 0 => {
+                if in_closure_params {
+                    in_closure_params = false;
+                } else if matches!(iter.peek(), Some(TokenTree::Punct(next)) if next.as_char() == '|')
+                {
+                    current.extend([token, iter.next().unwrap()]);
+                    prev_colons = false;
+                    prev_dash_joint = false;
+                    prev_starts_closure = false;
+                    continue;
+                } else if prev_starts_closure {
+                    in_closure_params = true;
+                }
             }
             TokenTree::Punct(p) if p.as_char() == '<' && (prev_colons || angle_depth > 0) => {
                 angle_depth += 1
@@ -354,6 +374,18 @@ pub fn split_commas(tokens: TokenStream) -> Vec<TokenStream> {
             }
             _ => {}
         }
+
+        prev_starts_closure = match &token {
+            TokenTree::Ident(ident) => matches!(
+                ident.to_string().as_str(),
+                "move" | "async" | "static" | "return"
+            ),
+            TokenTree::Punct(p) => {
+                (p.as_char() == ':' && p.spacing() == Spacing::Alone && !prev_colons)
+                    || matches!(p.as_char(), '=' | '>')
+            }
+            _ => false,
+        };
         prev_colons = matches!(&token, TokenTree::Punct(p) if p.as_char() == ':');
         prev_dash_joint = matches!(
             &token,
@@ -421,5 +453,22 @@ mod tests {
             assert!(!has_shorthand(tokens.clone()), "{source}");
             assert_eq!(rewrite(tokens.clone()).to_string(), tokens.to_string());
         }
+    }
+
+    #[test]
+    fn split_commas_keeps_multi_argument_closures_whole() {
+        let parts = split_commas(
+            "is_targeted: hovering, files: move |files, at| handle(files, at), text: |s, p| ok(s, p)"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(parts.len(), 3);
+        assert_eq!(named(&parts[0]).unwrap().0, "is_targeted");
+        assert_eq!(named(&parts[1]).unwrap().0, "files");
+        assert_eq!(named(&parts[2]).unwrap().0, "text");
+
+        // Bitwise OR and logical OR still allow following arguments to split.
+        let flags = split_commas("a: x | y, b: p || q, c: move || z()".parse().unwrap());
+        assert_eq!(flags.len(), 3);
     }
 }

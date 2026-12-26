@@ -24,6 +24,11 @@ pub trait WindowHost {
     /// Whether the window has the keyboard focus.
     fn is_active(&self) -> bool;
 
+    /// Whether external files are currently being dragged over the window.
+    fn is_dragging_files(&self) -> bool {
+        false
+    }
+
     /// What the frame of the window is.
     fn title_bar(&self) -> TitleBar;
 }
@@ -76,6 +81,13 @@ impl WindowRef {
     /// True outside any window, so that what dims with the window is not dimmed for no reason.
     pub fn is_active(&self) -> bool {
         self.0.as_ref().is_none_or(|host| host.is_active())
+    }
+
+    /// Whether files from outside the app are currently being dragged over the window. A tracked
+    /// read: views and effects that read it update when a file drag enters, leaves, is cancelled,
+    /// or is dropped. False outside any window.
+    pub fn is_dragging_files(&self) -> bool {
+        self.0.as_ref().is_some_and(|host| host.is_dragging_files())
     }
 
     /// The system's frame outside any window.

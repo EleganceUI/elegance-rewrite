@@ -1,5 +1,18 @@
-//! Drops from outside the app: files dragged over a window and let go on a view that takes them.
+//! Drops from outside the app: files or text dragged over a window and let go on a view that takes
+//! them.
+//!
+//! Specific views accept drops with [`DropExt::on_drop`] or [`DropExt::on_drop_with`] (written
+//! `.on_drop(is_targeted: hovering, files: ...)` in `elg!`). To show a window-wide overlay while
+//! external files are dragged anywhere over the window, read
+//! [`WindowRef::is_dragging_files`](crate::WindowRef::is_dragging_files) from
+//! [`WindowKey`](crate::WindowKey). To catch drops that no inner view handles across any window,
+//! register a fallback with `App::on_drop` / `App::on_drop_with`.
+//!
+//! To read dropped files on both desktop and web, use `eleganceui::desktop::read_file`: on the web
+//! the browser gives dropped bytes rather than a filesystem path, and `read_file` resolves the
+//! synthetic paths delivered to drop handlers.
 
+use crate::controls::control::IntoBinding;
 use crate::environment::EnvironmentValues;
 use crate::events::EventHandler;
 use crate::events::callback;
@@ -8,7 +21,7 @@ use crate::events::target::HandlerRef;
 use crate::view::{IntoView, View};
 use elg_core::throw_usage;
 use elg_geometry::Point;
-use elg_reactive::untrack;
+use elg_reactive::{Binding, untrack};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -24,6 +37,7 @@ pub struct DropOptions {
     files: Option<TakeFiles>,
     text: Option<TakeText>,
     targeted: Option<Rc<dyn Fn(bool)>>,
+    is_targeted: Option<Binding<bool>>,
 }
 
 #[crate::dot_helpers]
@@ -32,8 +46,10 @@ impl DropOptions {
         Self::default()
     }
 
-    /// Takes files that are dropped on the view. `eleganceui::desktop::read_file` reads them on every platform: in a
-    /// page, which is given a dropped file's bytes and not where it is, a path is one of the page's own.
+    /// Takes files that are dropped on the view, with the drop position in the view's own
+    /// coordinates. Use `eleganceui::desktop::read_file` to read dropped files on every platform:
+    /// in a browser, which gives a dropped file's bytes rather than a filesystem path, each path
+    /// refers to the in-memory copy kept by the page.
     pub fn files(mut self, action: impl FnMut(&[PathBuf], Point) + 'static) -> Self {
         let action = RefCell::new(action);
 
@@ -66,6 +82,27 @@ impl DropOptions {
 
         self
     }
+
+    /// Binding counterpart to [`targeted`](Self::targeted): automatically set to true while a
+    /// matching drag hovers over this view and cleared to false on leave, cancel, or drop.
+    ///
+    /// In `elg!`, pass a `State<bool>` or `Binding<bool>` directly:
+    /// `.on_drop(is_targeted: hovering, files: |paths, at| { ... })`.
+    pub fn is_targeted(mut self, is_targeted: impl IntoBinding<bool>) -> Self {
+        self.is_targeted = Some(is_targeted.into_binding());
+
+        self
+    }
+
+    /// Whether these options handle dropped files.
+    pub fn accepts_files(&self) -> bool {
+        self.files.is_some()
+    }
+
+    /// Whether these options handle dropped text.
+    pub fn accepts_text(&self) -> bool {
+        self.text.is_some()
+    }
 }
 
 /// What a view that takes drops does with them, as the dispatcher asks.
@@ -74,6 +111,7 @@ pub struct DropBinding {
     pub(crate) files: Option<TakeFiles>,
     pub(crate) text: Option<TakeText>,
     pub(crate) targeted: Option<Rc<dyn Fn(bool)>>,
+    pub(crate) is_targeted: Option<Binding<bool>>,
 }
 
 struct DropHandler {
@@ -92,6 +130,7 @@ impl EventHandler for DropHandler {
             files: self.options.files.clone(),
             text: self.options.text.clone(),
             targeted: self.options.targeted.clone(),
+            is_targeted: self.options.is_targeted,
         })
     }
 
@@ -117,8 +156,8 @@ impl EventHandler for DropHandler {
 /// The modifier that makes a view take drops.
 #[crate::dot_helpers]
 pub trait DropExt: IntoView + Sized {
-    /// The same, with the options that `options` sets on the defaults: `.on_drop(files: ..)` in
-    /// `elg!`.
+    /// Takes drops configured on [`DropOptions`]: written `.on_drop(is_targeted: hovering, files: ..)`
+    /// in `elg!`.
     fn on_drop_with(self, options: impl FnOnce(DropOptions) -> DropOptions) -> View {
         self.on_drop(options(DropOptions::default()))
     }
@@ -126,6 +165,8 @@ pub trait DropExt: IntoView + Sized {
     /// Takes what is dragged from outside the app and dropped on the view: the innermost view under
     /// the pointer that takes that kind of drop gets it, unless it is disabled. Throws a usage
     /// error when `options` takes neither files nor text.
+    ///
+    /// Use `eleganceui::desktop::read_file` to read dropped file paths across desktop and web.
     fn on_drop(self, options: DropOptions) -> View {
         if options.files.is_none() && options.text.is_none() {
             throw_usage("on_drop: the options take neither files nor text");

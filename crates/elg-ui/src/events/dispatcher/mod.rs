@@ -110,6 +110,9 @@ pub struct EventDispatcher {
 /// What is dragged over the window from outside, and the view it would land on.
 #[derive(Default)]
 struct DropSession {
+    active: bool,
+    expect_files: bool,
+    expect_text: bool,
     files: Vec<std::path::PathBuf>,
     text: Option<String>,
     location: Point,
@@ -565,6 +568,21 @@ impl EventDispatcher {
         path.extend(elements.iter().filter_map(|id| self.tree.event_target(*id)));
 
         path
+    }
+
+    /// The element `id` and its ancestors up to the tree root, outermost first.
+    pub(super) fn ancestor_ids(&self, id: ElementId) -> Vec<ElementId> {
+        let mut chain = Vec::new();
+        let mut next = Some(id);
+
+        while let Some(id) = next {
+            chain.push(id);
+            next = self.tree.parent(id);
+        }
+
+        chain.reverse();
+
+        chain
     }
 
     /// The handlers of the element and of what is above it, outermost first.

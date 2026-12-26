@@ -121,6 +121,9 @@ pub enum Key {
 pub enum DropEvent {
     /// A drag begins, or a drop does and what it carried before is no longer what it carries.
     Begin,
+    /// What kinds of payload the drag carries before the items themselves are readable (for
+    /// example during `dragenter`/`dragover` in a browser).
+    Kinds { files: bool, text: bool },
     /// Where the drag is over the window, in points.
     Position((f32, f32)),
     /// A file that it carries.

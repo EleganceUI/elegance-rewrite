@@ -997,3 +997,238 @@ fn an_app_hears_of_the_keys_of_all_its_windows() {
 
     assert_eq!(*heard.borrow(), ["app", "app"]);
 }
+
+fn send_drop(control: &Control, window: WindowId, event: elg_platform::DropEvent) {
+    control.send(Event::Input {
+        window,
+        event: InputEvent::Drop(event),
+    });
+}
+
+#[test]
+fn app_on_drop_acts_as_a_fallback_across_windows_while_inner_views_win() {
+    if !have_gpu() {
+        return;
+    }
+
+    let _one = one_at_a_time();
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let inner_log = log.clone();
+    let app_log = log.clone();
+
+    // Inner drop zone is 100x100 centered in the 400x300 window -> x in [150, 250], y in [100, 200].
+    let view = elg_ui::DropExt::on_drop_with(
+        Rectangle.fill(Color::hex(0xDDDDDD)).frame(100.0, 100.0),
+        move |o| {
+            o.files(move |files, at| {
+                inner_log.borrow_mut().push(format!(
+                    "inner {} at {:.0},{:.0}",
+                    files[0].display(),
+                    at.x,
+                    at.y
+                ));
+            })
+        },
+    );
+
+    // Note: `set` registers "Second" before `run` registers "Events", so "Second" is WindowId(1)
+    // and "Events" (holding `view`) is WindowId(2).
+    const SECOND: WindowId = WindowId(1);
+    const EVENTS: WindowId = WindowId(2);
+
+    run(
+        |app| {
+            let app_log = app_log.clone();
+
+            app.on_drop_with(move |o| {
+                o.files(move |files, at| {
+                    app_log.borrow_mut().push(format!(
+                        "app {} at {:.0},{:.0}",
+                        files[0].display(),
+                        at.x,
+                        at.y
+                    ));
+                })
+            });
+            app.window(
+                WindowDesc::new("Second").size(200, 100),
+                ViewContent::new(Rectangle.fill(Color::hex(0xEEEEEE)).into_view()),
+            );
+        },
+        view,
+        |turn, control| match turn {
+            4 => {
+                // Drop inside inner view -> inner wins with view-local coordinates (170-150, 130-100).
+                send_drop(control, EVENTS, elg_platform::DropEvent::Begin);
+                send_drop(
+                    control,
+                    EVENTS,
+                    elg_platform::DropEvent::Position((170.0, 130.0)),
+                );
+                send_drop(
+                    control,
+                    EVENTS,
+                    elg_platform::DropEvent::File("in.txt".into()),
+                );
+                send_drop(control, EVENTS, elg_platform::DropEvent::Complete);
+            }
+            8 => {
+                // Drop outside inner view -> App::on_drop fallback with window coordinates.
+                send_drop(control, EVENTS, elg_platform::DropEvent::Begin);
+                send_drop(
+                    control,
+                    EVENTS,
+                    elg_platform::DropEvent::Position((20.0, 30.0)),
+                );
+                send_drop(
+                    control,
+                    EVENTS,
+                    elg_platform::DropEvent::File("bg.txt".into()),
+                );
+                send_drop(control, EVENTS, elg_platform::DropEvent::Complete);
+            }
+            12 => {
+                // Drop on second window (no inner drop view) -> App::on_drop fallback.
+                send_drop(control, SECOND, elg_platform::DropEvent::Begin);
+                send_drop(
+                    control,
+                    SECOND,
+                    elg_platform::DropEvent::Position((50.0, 40.0)),
+                );
+                send_drop(
+                    control,
+                    SECOND,
+                    elg_platform::DropEvent::File("second.txt".into()),
+                );
+                send_drop(control, SECOND, elg_platform::DropEvent::Complete);
+            }
+            _ => {}
+        },
+    );
+
+    assert_eq!(
+        *log.borrow(),
+        [
+            "inner in.txt at 20,30",
+            "app bg.txt at 20,30",
+            "app second.txt at 50,40",
+        ]
+    );
+}
+
+#[test]
+fn app_on_drop_with_empty_options_is_a_usage_error() {
+    let app = App::new();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.on_drop(elg_ui::DropOptions::new());
+    }));
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn window_dragging_files_state_tracks_file_drags_and_resets_on_cancel_and_drop() {
+    if !have_gpu() {
+        return;
+    }
+
+    let _one = one_at_a_time();
+    let observed: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let observed_for_view = observed.clone();
+    let overlay_dropped: Rc<RefCell<Vec<String>>> = Rc::default();
+    let overlay_log = overlay_dropped.clone();
+
+    let view = elg_ui::View::component(move || {
+        let window = elg_ui::Environment::<elg_ui::WindowKey>::new();
+        let window_for_effect = window.clone();
+        let observed = observed_for_view.clone();
+        let overlay_log = overlay_log.clone();
+
+        elg_reactive::effect(move || {
+            observed
+                .borrow_mut()
+                .push(window_for_effect.get().is_dragging_files());
+        });
+
+        let overlay =
+            elg_ui::DropExt::on_drop_with(Rectangle.fill(Color::hex(0x3366FF)), move |o| {
+                o.files(move |files, _| {
+                    overlay_log
+                        .borrow_mut()
+                        .push(files[0].display().to_string());
+                })
+            });
+
+        elg_ui::ZStack::new()
+            .child(Rectangle.fill(Color::hex(0xEEEEEE)))
+            .child(elg_ui::If::new(
+                move || window.get().is_dragging_files(),
+                overlay,
+            ))
+            .into_view()
+    });
+
+    run(
+        |_| {},
+        view,
+        |turn, control| match turn {
+            4 => {
+                // Text-only drag does not set is_dragging_files.
+                send_drop(control, WINDOW, elg_platform::DropEvent::Begin);
+                send_drop(
+                    control,
+                    WINDOW,
+                    elg_platform::DropEvent::Kinds {
+                        files: false,
+                        text: true,
+                    },
+                );
+                send_drop(control, WINDOW, elg_platform::DropEvent::Cancelled);
+            }
+            6 => {
+                // File drag enters (Web-style Kinds before drop) -> true.
+                send_drop(control, WINDOW, elg_platform::DropEvent::Begin);
+                send_drop(
+                    control,
+                    WINDOW,
+                    elg_platform::DropEvent::Kinds {
+                        files: true,
+                        text: false,
+                    },
+                );
+                send_drop(
+                    control,
+                    WINDOW,
+                    elg_platform::DropEvent::Position((100.0, 100.0)),
+                );
+            }
+            10 => {
+                // Cancel resets to false.
+                send_drop(control, WINDOW, elg_platform::DropEvent::Cancelled);
+            }
+            14 => {
+                // Desktop-style file drag enters -> mounts reactive overlay!
+                send_drop(control, WINDOW, elg_platform::DropEvent::Begin);
+                send_drop(
+                    control,
+                    WINDOW,
+                    elg_platform::DropEvent::Position((100.0, 100.0)),
+                );
+                send_drop(
+                    control,
+                    WINDOW,
+                    elg_platform::DropEvent::File("dropped.txt".into()),
+                );
+            }
+            18 => {
+                // Dropping without moving delivers to the newly mounted overlay and resets to false.
+                send_drop(control, WINDOW, elg_platform::DropEvent::Complete);
+            }
+            _ => {}
+        },
+    );
+
+    // Initial false -> true (Kinds) -> false (Cancelled) -> true (File) -> false (Complete).
+    assert_eq!(*observed.borrow(), [false, true, false, true, false]);
+    assert_eq!(*overlay_dropped.borrow(), ["dropped.txt"]);
+}

@@ -102,6 +102,10 @@ impl WindowHost for WindowHandle {
         WindowHandle::is_active(self)
     }
 
+    fn is_dragging_files(&self) -> bool {
+        WindowHandle::is_dragging_files(self)
+    }
+
     fn title_bar(&self) -> TitleBar {
         WindowHandle::title_bar(self)
     }
