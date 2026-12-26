@@ -27,29 +27,31 @@ exclude = ["third_party"]
 version = "0.1.0"
 edition = "2024"
 license = "MPL-2.0"
-repository = "https://github.com/EleganceUI/elegance-rewrite"
+homepage = "https://eleganceui.github.io/elegance-docs/"
+documentation = "https://eleganceui.github.io/elegance-docs/docs/start/introduction/"
+repository = "https://github.com/EleganceUI/elegance"
 rust-version = "1.96"
 
 [workspace.dependencies]
 # Rendering backend. Exact pin: GPU image interop uses wgpu-hal hooks that are not covered by semver.
 wgpu = "=31.0.1"
 
-elg-core = { path = "crates/elg-core" }
-elg-geometry = { path = "crates/elg-geometry" }
-elg-reactive = { path = "crates/elg-reactive" }
-elg-animation = { path = "crates/elg-animation" }
-elg-paint = { path = "crates/elg-paint" }
-elg-text = { path = "crates/elg-text" }
-elg-net = { path = "crates/elg-net" }
+elg-core = { version = "0.1.0", path = "crates/elg-core" }
+elg-geometry = { version = "0.1.0", path = "crates/elg-geometry" }
+elg-reactive = { version = "0.1.0", path = "crates/elg-reactive" }
+elg-animation = { version = "0.1.0", path = "crates/elg-animation" }
+elg-paint = { version = "0.1.0", path = "crates/elg-paint" }
+elg-text = { version = "0.1.0", path = "crates/elg-text" }
+elg-net = { version = "0.1.0", path = "crates/elg-net" }
 # Without the default formats: the facade `eleganceui` is what turns them on, so that an app that leaves
 # them off does not get them through another crate.
-elg-media = { path = "crates/elg-media", default-features = false }
-elg-render = { path = "crates/elg-render" }
-elg-platform = { path = "crates/elg-platform" }
-elg-ui = { path = "crates/elg-ui" }
-elg-app = { path = "crates/elg-app", default-features = false }
-eleganceui-macros = { path = "crates/eleganceui-macros" }
-eleganceui-wgpu = { path = "crates/eleganceui-wgpu" }
+elg-media = { version = "0.1.0", path = "crates/elg-media", default-features = false }
+elg-render = { version = "0.1.0", path = "crates/elg-render" }
+elg-platform = { version = "0.1.0", path = "crates/elg-platform" }
+elg-ui = { version = "0.1.0", path = "crates/elg-ui" }
+elg-app = { version = "0.1.0", path = "crates/elg-app", default-features = false }
+eleganceui-macros = { version = "0.1.0", path = "crates/eleganceui-macros" }
+eleganceui-wgpu = { version = "0.1.0", path = "crates/eleganceui-wgpu" }
 
 # Hot patching of a running app, behind the `hotreload` feature of elg-app: `subsecond` swaps the code of
 # functions through a jump table, and `dioxus-devtools` is the client of the server of `dx`, which builds
@@ -67,7 +69,7 @@ puffin_http = "0.17.0"
 profiling = { version = "1.0.18", default-features = false }
 # Without its defaults: `cargo xtask web` builds an example with the features that the example names, and
 # the package of the examples says which are on when nothing does.
-eleganceui = { path = "crates/eleganceui", default-features = false }
+eleganceui = { version = "0.1.0", path = "crates/eleganceui", default-features = false }
 
 # The system clipboard (text, HTML, images, and file lists), with the Wayland data-control
 # protocol for sessions that have no X server.

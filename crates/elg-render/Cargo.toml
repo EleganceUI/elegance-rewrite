@@ -1,8 +1,12 @@
 [package]
 name = "elg-render"
+description = "Display lists and GPU rendering with wgpu for Elegance"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
