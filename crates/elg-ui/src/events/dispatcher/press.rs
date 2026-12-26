@@ -58,6 +58,10 @@ impl EventDispatcher {
                 redraw |= result.redraw;
                 self.consumed |= result.consumed;
 
+                if self.in_app_drag.is_some() {
+                    redraw |= self.move_in_app_drag(location);
+                }
+
                 // If a cancellable captor locks onto the drag (e.g. slider or TextArea scroll),
                 // drop non-high-priority watchers so an outer ScrollView cannot steal mid-drag.
                 if result.consumed
@@ -132,6 +136,15 @@ impl EventDispatcher {
             }
         }
 
+        if matches_captured
+            || self
+                .in_app_drag
+                .as_ref()
+                .is_some_and(|drag| drag.button == button)
+        {
+            redraw |= self.cancel_in_app_drag();
+        }
+
         if matches_gesture {
             self.gesture_button = None;
 
@@ -201,10 +214,19 @@ impl EventDispatcher {
                 }
             }
 
+            let finishing_drag = self
+                .in_app_drag
+                .as_ref()
+                .is_some_and(|drag| drag.button == event.button);
+
             if self.captured.is_some() && self.captured_button == Some(event.button) {
                 redraw |= self.release(&path, &event);
-            } else {
+            } else if !finishing_drag {
                 redraw |= self.bubble(&path, &event);
+            }
+
+            if finishing_drag {
+                redraw |= self.finish_in_app_drag(event.location);
             }
 
             if matches_gesture {
@@ -275,6 +297,14 @@ impl EventDispatcher {
                         let cancel = PointerEvent::new(PointerKind::Cancel, event.location);
 
                         redraw |= self.deliver(&cancel, &previous).redraw;
+
+                        if self
+                            .in_app_drag
+                            .as_ref()
+                            .is_some_and(|drag| drag.source == previous.id())
+                        {
+                            redraw |= self.cancel_in_app_drag();
+                        }
                     }
 
                     self.captured = Some(target.clone());
@@ -444,6 +474,14 @@ impl EventDispatcher {
 
         if let Some(previous) = previous {
             self.deliver(&self.cancel_event(), &self.fresh(&previous));
+
+            if self
+                .in_app_drag
+                .as_ref()
+                .is_some_and(|drag| drag.source == previous.id())
+            {
+                self.cancel_in_app_drag();
+            }
         }
 
         for watcher in std::mem::take(&mut self.watchers) {
@@ -454,6 +492,10 @@ impl EventDispatcher {
 
         self.captured_button = self.gesture_button;
         self.captured_cancellable = false;
+
+        if let Some(start) = winner.take_drag_start() {
+            self.begin_in_app_drag(winner.id(), start);
+        }
 
         true
     }
@@ -605,6 +647,8 @@ impl EventDispatcher {
             redraw = true;
         }
 
+        redraw |= self.validate_in_app_drag_alive(true);
+
         // Focus leaves a view that cannot have it any more.
         if let Some(focused) = self.focus.focused()
             && !can_have_focus(&self.tree, focused)
@@ -655,6 +699,8 @@ impl EventDispatcher {
             self.tell_targeted(Some(&binding), false);
             redraw = true;
         }
+
+        redraw |= self.validate_in_app_drag_alive(false);
 
         let gone = |held: &Option<EventTarget>, tree: &TreeRef| {
             held.as_ref().is_some_and(|held| !tree.contains(held.id()))
@@ -707,7 +753,10 @@ impl EventDispatcher {
     }
 
     pub(super) fn in_press(&self) -> bool {
-        self.captured.is_some() || !self.watchers.is_empty() || !self.companions.is_empty()
+        self.captured.is_some()
+            || !self.watchers.is_empty()
+            || !self.companions.is_empty()
+            || self.in_app_drag.is_some()
     }
 
     /// The rest of the press goes to no handler: its captor hears that it ended.
@@ -725,6 +774,8 @@ impl EventDispatcher {
                 self.deliver(&cancel, &captor);
             });
         }
+
+        self.cancel_in_app_drag();
 
         for watcher in std::mem::take(&mut self.watchers) {
             run_app_code(AppCode::EventHandler, || reset(&watcher));

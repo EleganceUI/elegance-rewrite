@@ -25,6 +25,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 mod drag;
 mod drops;
 mod hover;
+mod in_app_drag;
 mod keys;
 mod press;
 mod route;
@@ -105,6 +106,8 @@ pub struct EventDispatcher {
     copied: Option<String>,
     /// The drag from outside the app that is over the window.
     dropping: DropSession,
+    /// The in-app drag session that is active in this window, if any.
+    in_app_drag: Option<in_app_drag::InAppDragSession>,
 }
 
 /// What is dragged over the window from outside, and the view it would land on.
@@ -162,6 +165,7 @@ impl EventDispatcher {
             rotate_degrees: 0.0,
             copied: None,
             dropping: DropSession::default(),
+            in_app_drag: None,
         }
     }
 
@@ -189,6 +193,14 @@ impl EventDispatcher {
     /// The shape of the pointer where it is: that of the innermost view under it with one, or
     /// along the view a press is captured by while it is.
     pub fn pointer_style(&self) -> PointerStyle {
+        if let Some(drag) = &self.in_app_drag {
+            return if drag.target.is_some() {
+                PointerStyle::Move
+            } else {
+                PointerStyle::NotAllowed
+            };
+        }
+
         let targets = match &self.captured {
             Some(captor) => self.chain_to(captor.id()),
             None => self.path_at(self.last_location),
@@ -322,7 +334,10 @@ impl EventDispatcher {
         self.entry(false, |this| {
             this.pointer_inside = false;
 
-            this.update_hover(&[], false)
+            let hover = this.update_hover(&[], false);
+            let drag = this.untarget_in_app_drag();
+
+            hover | drag
         })
     }
 

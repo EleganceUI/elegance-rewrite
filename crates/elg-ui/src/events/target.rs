@@ -206,6 +206,20 @@ impl EventTarget {
         self.with(|handler| handler.drop_binding())
     }
 
+    pub(crate) fn take_drag_start(&self) -> Option<crate::events::drag_drop::DragStart> {
+        self.with(|handler| handler.take_drag_start())
+    }
+
+    pub(crate) fn drop_destination_binding(
+        &self,
+    ) -> Option<crate::events::drag_drop::DropDestinationBinding> {
+        if self.binding.enabled {
+            self.with(|handler| handler.drop_destination_binding())
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn is_context_menu(&self) -> bool {
         self.binding.enabled
             && self.with(|handler| crate::menus::menu::is_context_menu_handler(handler))

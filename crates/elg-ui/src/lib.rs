@@ -108,6 +108,10 @@ pub use environment::environment_ext::{EnvironmentExt, EnvironmentModifier};
 pub use environment::prop::{IntoProp, Number, Prop};
 pub use environment::{Environment, EnvironmentKey, EnvironmentScope, EnvironmentValues};
 pub use events::dispatcher::{EventDispatcher, KeyTaken};
+pub use events::drag_drop::{
+    DragActivation, DragOutcome, DraggableExt, DraggableOptions, DropDestinationExt,
+    DropDestinationOptions,
+};
 pub use events::drop::{DropExt, DropOptions};
 pub use events::event_element::{DisabledKey, HoverDelayKey};
 pub use events::focus::{
