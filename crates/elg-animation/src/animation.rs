@@ -236,6 +236,16 @@ impl Animation {
     pub fn finished(&self, seconds: f64) -> bool {
         self.schedule().finished(seconds, self.play_length())
     }
+
+    /// Total duration in seconds, including delay and finite repeats, or `f64::INFINITY` for an
+    /// animation that repeats forever.
+    pub fn total_duration(&self) -> f64 {
+        if self.plays < 0 {
+            return f64::INFINITY;
+        }
+
+        self.delay + self.play_length() * f64::from(self.plays.max(1))
+    }
 }
 
 #[cfg(test)]

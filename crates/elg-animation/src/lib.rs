@@ -6,6 +6,7 @@ mod clock;
 mod keyframes;
 mod scroll_physics;
 mod spring;
+mod timeline;
 mod transition;
 
 use elg_reactive::{
@@ -24,6 +25,10 @@ pub use scroll_physics::{
     DEFAULT_DECAY_RATE, ScrollMotion, VelocityTracker, rubber_band, unrubber_band,
 };
 pub use spring::Spring;
+pub use timeline::{
+    MIN_TIMELINE_INTERVAL, PhaseClock, PhaseStep, ReducedMotionPolicy, TimelineCadence,
+    TimelineClock, TimelineSample, TimelineSchedule, TimelineWake,
+};
 pub use transition::{Pose, Transition};
 
 /// Runs `changes`, so that the effects its writes schedule run with `animation`. Calls nest: the
