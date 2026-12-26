@@ -3,22 +3,26 @@
 
 use crate::dsl::{ElgChildren, ElgNew, single};
 use crate::images::IntoImage;
-use elg_animation::{KeyframeProperty, KeyframeTimeline};
+use elg_animation::{
+    Animation, Interpolate, KeyframeProperty, KeyframeTimeline, ReducedMotionPolicy,
+    TimelineSchedule, ValueTimeline,
+};
 use elg_core::throw_usage;
 use elg_geometry::{Axis, HorizontalAlignment, VerticalAlignment};
 use elg_media::{Camera, VideoFeed, VideoPlayer};
 use elg_paint::Color;
-use elg_reactive::{Binding, State};
+use elg_reactive::{Binding, Signal, State};
 use elg_ui::GpuImageView;
 use elg_ui::GraphicsContext;
 use elg_ui::{
-    CameraView, Capsule, Checkbox, Circle, ColorPicker, ComboBox, CubicKeyframe, DisclosureGroup,
-    GridItem, HGrid, HSplitView, Image, IntoBinding, IntoItemKey, IntoLabel, IntoProp, IntoView,
-    KeyframeTrack, Label, LazyHStack, LazyVStack, LinearKeyframe, Link, Menu, MenuBarView,
-    MenuButton, MenuItem, MoveKeyframe, NavigationSplitView, NavigationStack, Number, NumberInput,
-    Picker, Progress, RangeSlider, ScrollView, Separator, Slider, SpringKeyframe, StackSeparators,
-    Stepper, Submenu, Tab, TabView, Table, TableColumn, TextArea, TextField, Toggle, VGrid,
-    VSplitView, VideoControls, VideoFeedView, VideoView, View, WindowControls, canvas,
+    AnimationValue, CameraView, Capsule, Checkbox, Circle, ColorPicker, ComboBox, CubicKeyframe,
+    DisclosureGroup, GridItem, HGrid, HSplitView, Image, IntoBinding, IntoItemKey, IntoLabel,
+    IntoProp, IntoView, KeyframeTrack, Label, LazyHStack, LazyVStack, LinearKeyframe, Link, Menu,
+    MenuBarView, MenuButton, MenuItem, MoveKeyframe, NavigationSplitView, NavigationStack, Number,
+    NumberInput, PhaseAnimator, Picker, Progress, Prop, RangeSlider, ScrollView, Separator, Slider,
+    SpringKeyframe, StackSeparators, Stepper, Submenu, Tab, TabView, Table, TableColumn, TextArea,
+    TextField, TimelineContext, TimelineView, Toggle, VGrid, VSplitView, ValueKeyframeAnimator,
+    VideoControls, VideoFeedView, VideoView, View, WindowControls, canvas,
     keyframe_tracks_from_views,
 };
 use std::ops::RangeInclusive;
@@ -869,5 +873,280 @@ impl<V: Number> ElgNew<(V,)> for MoveKeyframe {
 
     fn elg_new((target,): (V,)) -> MoveKeyframe {
         MoveKeyframe::new(target)
+    }
+}
+
+/// Builder for `TimelineView(schedule, paused: ..., reduced_motion: ...) { timeline in ... }` in
+/// `elg!`.
+pub struct TimelineViewBuilder {
+    schedule: TimelineSchedule,
+    paused: Prop<bool>,
+}
+
+#[eleganceui_macros::dot_helpers]
+impl TimelineViewBuilder {
+    /// Pauses the timeline while `paused` is `true`.
+    pub fn paused(mut self, paused: impl IntoProp<bool>) -> Self {
+        self.paused = paused.into_prop();
+
+        self
+    }
+
+    /// Sets the minimum interval in seconds between ticks.
+    pub fn minimum_interval(mut self, seconds: impl Number) -> Self {
+        self.schedule = self.schedule.minimum_interval(f64::from(seconds.to_f32()));
+
+        self
+    }
+
+    /// Sets how this timeline responds when reduced motion is enabled.
+    pub fn reduced_motion(mut self, policy: impl Into<ReducedMotionPolicy>) -> Self {
+        self.schedule = self.schedule.reduced_motion(policy.into());
+
+        self
+    }
+
+    /// The content closure from the block of `elg!`: `TimelineView(...) { timeline in ... }`.
+    pub fn elg_content<V: IntoView>(
+        self,
+        content: impl Fn(TimelineContext) -> V + 'static,
+    ) -> TimelineView {
+        TimelineView::new(self.schedule, content).paused(self.paused)
+    }
+}
+
+impl ElgNew<()> for TimelineView {
+    type Out = TimelineViewBuilder;
+
+    fn elg_new((): ()) -> TimelineViewBuilder {
+        TimelineViewBuilder {
+            schedule: TimelineSchedule::animation(),
+            paused: Prop::Value(false),
+        }
+    }
+}
+
+impl<S: Into<TimelineSchedule>> ElgNew<(S,)> for TimelineView {
+    type Out = TimelineViewBuilder;
+
+    fn elg_new((schedule,): (S,)) -> TimelineViewBuilder {
+        TimelineViewBuilder {
+            schedule: schedule.into(),
+            paused: Prop::Value(false),
+        }
+    }
+}
+
+type PhaseModifier<P> = Box<dyn FnOnce(PhaseAnimator<P>) -> PhaseAnimator<P>>;
+
+/// Builder for `PhaseAnimator(phases, animation: ..., dwell: ...) { phase in ... }` in `elg!`.
+pub struct PhaseAnimatorBuilder<P: Clone + PartialEq + 'static> {
+    phases: Vec<P>,
+    modifiers: Vec<PhaseModifier<P>>,
+}
+
+#[eleganceui_macros::dot_helpers]
+impl<P: Clone + PartialEq + 'static> PhaseAnimatorBuilder<P> {
+    pub fn animation(mut self, animation: impl Into<Animation>) -> Self {
+        let animation = animation.into();
+        self.modifiers
+            .push(Box::new(move |a| a.animation(animation)));
+
+        self
+    }
+
+    pub fn animation_for(mut self, animation: impl Fn(&P) -> Animation + 'static) -> Self {
+        self.modifiers
+            .push(Box::new(move |a| a.animation_for(animation)));
+
+        self
+    }
+
+    pub fn dwell(mut self, seconds: impl Number) -> Self {
+        let seconds = seconds.to_f32();
+        self.modifiers.push(Box::new(move |a| a.dwell(seconds)));
+
+        self
+    }
+
+    pub fn dwell_for(mut self, dwell: impl Fn(&P) -> f64 + 'static) -> Self {
+        self.modifiers.push(Box::new(move |a| a.dwell_for(dwell)));
+
+        self
+    }
+
+    pub fn repeating(mut self, repeating: bool) -> Self {
+        self.modifiers
+            .push(Box::new(move |a| a.repeating(repeating)));
+
+        self
+    }
+
+    pub fn repeat_count(mut self, count: i32) -> Self {
+        self.modifiers
+            .push(Box::new(move |a| a.repeat_count(count)));
+
+        self
+    }
+
+    pub fn autoreverses(mut self, autoreverses: bool) -> Self {
+        self.modifiers
+            .push(Box::new(move |a| a.autoreverses(autoreverses)));
+
+        self
+    }
+
+    pub fn delay(mut self, seconds: impl Number) -> Self {
+        let seconds = seconds.to_f32();
+        self.modifiers.push(Box::new(move |a| a.delay(seconds)));
+
+        self
+    }
+
+    pub fn paused(mut self, paused: impl IntoProp<bool>) -> Self {
+        let paused = paused.into_prop();
+        self.modifiers.push(Box::new(move |a| a.paused(paused)));
+
+        self
+    }
+
+    pub fn active(mut self, active: impl IntoProp<bool>) -> Self {
+        let active = active.into_prop();
+        self.modifiers.push(Box::new(move |a| a.active(active)));
+
+        self
+    }
+
+    pub fn trigger(mut self, trigger: impl AnimationValue + Clone) -> Self {
+        self.modifiers.push(Box::new(move |a| a.trigger(trigger)));
+
+        self
+    }
+
+    pub fn reduced_motion(mut self, policy: impl Into<ReducedMotionPolicy>) -> Self {
+        let policy = policy.into();
+        self.modifiers
+            .push(Box::new(move |a| a.reduced_motion(policy)));
+
+        self
+    }
+
+    /// The content closure from the block of `elg!`: `PhaseAnimator(phases) { phase in ... }`.
+    pub fn elg_content<V: IntoView>(
+        self,
+        content: impl Fn(Signal<P>) -> V + 'static,
+    ) -> PhaseAnimator<P> {
+        self.modifiers
+            .into_iter()
+            .fold(PhaseAnimator::new(self.phases, content), |animator, f| {
+                f(animator)
+            })
+    }
+}
+
+impl<P, I> ElgNew<(I,)> for PhaseAnimator<P>
+where
+    P: Clone + PartialEq + 'static,
+    I: IntoIterator<Item = P>,
+{
+    type Out = PhaseAnimatorBuilder<P>;
+
+    fn elg_new((phases,): (I,)) -> PhaseAnimatorBuilder<P> {
+        PhaseAnimatorBuilder {
+            phases: phases.into_iter().collect(),
+            modifiers: Vec::new(),
+        }
+    }
+}
+
+type ValueKeyframeModifier<T> =
+    Box<dyn FnOnce(ValueKeyframeAnimator<T>) -> ValueKeyframeAnimator<T>>;
+
+/// Builder for `ValueKeyframeAnimator(timeline, repeating: true) { value in ... }` in `elg!`.
+pub struct ValueKeyframeAnimatorBuilder<T: Interpolate + PartialEq + 'static> {
+    timeline: ValueTimeline<T>,
+    modifiers: Vec<ValueKeyframeModifier<T>>,
+}
+
+#[eleganceui_macros::dot_helpers]
+impl<T: Interpolate + PartialEq + 'static> ValueKeyframeAnimatorBuilder<T> {
+    pub fn repeating(mut self, repeating: bool) -> Self {
+        self.modifiers
+            .push(Box::new(move |a| a.repeating(repeating)));
+
+        self
+    }
+
+    pub fn repeat_count(mut self, count: i32) -> Self {
+        self.modifiers
+            .push(Box::new(move |a| a.repeat_count(count)));
+
+        self
+    }
+
+    pub fn autoreverses(mut self, autoreverses: bool) -> Self {
+        self.modifiers
+            .push(Box::new(move |a| a.autoreverses(autoreverses)));
+
+        self
+    }
+
+    pub fn delay(mut self, seconds: impl Number) -> Self {
+        let seconds = seconds.to_f32();
+        self.modifiers.push(Box::new(move |a| a.delay(seconds)));
+
+        self
+    }
+
+    pub fn paused(mut self, paused: impl IntoProp<bool>) -> Self {
+        let paused = paused.into_prop();
+        self.modifiers.push(Box::new(move |a| a.paused(paused)));
+
+        self
+    }
+
+    pub fn active(mut self, active: impl IntoProp<bool>) -> Self {
+        let active = active.into_prop();
+        self.modifiers.push(Box::new(move |a| a.active(active)));
+
+        self
+    }
+
+    pub fn trigger(mut self, trigger: impl AnimationValue + Clone) -> Self {
+        self.modifiers.push(Box::new(move |a| a.trigger(trigger)));
+
+        self
+    }
+
+    pub fn reduced_motion(mut self, policy: impl Into<ReducedMotionPolicy>) -> Self {
+        let policy = policy.into();
+        self.modifiers
+            .push(Box::new(move |a| a.reduced_motion(policy)));
+
+        self
+    }
+
+    /// The content closure from the block of `elg!`: `ValueKeyframeAnimator(tl) { value in ... }`.
+    pub fn elg_content<V: IntoView>(
+        self,
+        content: impl Fn(Signal<T>) -> V + 'static,
+    ) -> ValueKeyframeAnimator<T> {
+        self.modifiers.into_iter().fold(
+            ValueKeyframeAnimator::new(self.timeline, content),
+            |animator, f| f(animator),
+        )
+    }
+}
+
+impl<T: Interpolate + PartialEq + 'static> ElgNew<(ValueTimeline<T>,)>
+    for ValueKeyframeAnimator<T>
+{
+    type Out = ValueKeyframeAnimatorBuilder<T>;
+
+    fn elg_new((timeline,): (ValueTimeline<T>,)) -> ValueKeyframeAnimatorBuilder<T> {
+        ValueKeyframeAnimatorBuilder {
+            timeline,
+            modifiers: Vec::new(),
+        }
     }
 }

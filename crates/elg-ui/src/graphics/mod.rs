@@ -11,4 +11,5 @@ pub(crate) mod keyframes;
 pub(crate) mod paint;
 pub(crate) mod raster;
 pub(crate) mod shapes;
+pub(crate) mod timeline;
 pub(crate) mod video;

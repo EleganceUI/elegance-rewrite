@@ -231,6 +231,11 @@ pub struct Built {
 /// What a window shows. This stands in for a view tree until there is one: the app builds a scene for
 /// each frame the window needs.
 pub trait WindowContent {
+    /// Advances frame-clock driven views (`TimelineView`, `PhaseAnimator`, `ValueKeyframeAnimator`)
+    /// for the current `frame_time()` and flushes their effects before a frame is laid out and
+    /// painted.
+    fn tick_frame(&mut self) {}
+
     /// Builds the scene of a frame, which is asked for when the window is made, when it changes size
     /// or scale or needs showing again, when [`WindowHandle::request_frame`] asks, and while the last
     /// frame said it animates.

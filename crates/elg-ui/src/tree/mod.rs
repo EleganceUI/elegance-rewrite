@@ -356,6 +356,10 @@ struct Slot {
 /// The bindings an element keeps, by name (`Content::bindings`).
 pub(crate) type Bindings = Vec<(&'static str, Rc<dyn Any>)>;
 
+/// Callback run at the start of a frame for a time-driven element; receives whether the element
+/// is visible (not inside a hidden subtree) and returns whether it wrote reactive state.
+type FrameTick = Rc<dyn Fn(bool) -> bool>;
+
 /// What is taken out of the tree with a subtree, to be dropped outside the borrow of the tree.
 #[derive(Default)]
 struct Taken {
@@ -365,6 +369,7 @@ struct Taken {
     held: Vec<(Bindings, Vec<Rc<dyn Any>>)>,
     syncs: Vec<Rc<dyn Fn()>>,
     after_paint: Vec<Rc<dyn Fn()>>,
+    frame_ticks: Vec<FrameTick>,
     size_observers: Vec<Rc<crate::layout::size_observer::SizeObserver>>,
 }
 
@@ -386,6 +391,9 @@ pub struct Tree {
     /// What elements do once a frame has been painted, outside the pass: they ask where things are
     /// drawn, which they cannot while it goes on.
     after_paint: std::collections::HashMap<ElementId, Rc<dyn Fn()>>,
+    /// Time-driven elements (`TimelineView`, `PhaseAnimator`, `ValueKeyframeAnimator`) advanced
+    /// once per frame before layout and paint.
+    frame_ticks: std::collections::HashMap<ElementId, FrameTick>,
     /// The elements whose size is told to observers, once placed.
     pub(crate) size_observers:
         std::collections::HashMap<ElementId, Vec<Rc<crate::layout::size_observer::SizeObserver>>>,
@@ -609,6 +617,10 @@ impl Tree {
 
                 if let Some(after) = self.after_paint.remove(&id) {
                     taken.after_paint.push(after);
+                }
+
+                if let Some(tick) = self.frame_ticks.remove(&id) {
+                    taken.frame_ticks.push(tick);
                 }
 
                 if let Some(observers) = self.size_observers.remove(&id) {
@@ -894,6 +906,26 @@ impl TreeRef {
             .is_some_and(|kind| kind.is_hidden())
     }
 
+    /// Whether `id` or any ancestor hides its subtree (for example inside `when(false, ...)`).
+    pub(crate) fn is_hidden_in_ancestry(&self, id: ElementId) -> bool {
+        let tree = self.borrow();
+        let mut current = Some(id);
+
+        while let Some(node) = current {
+            let Some(content) = tree.get(node) else {
+                return true;
+            };
+
+            if content.kind.as_ref().is_some_and(|kind| kind.is_hidden()) {
+                return true;
+            }
+
+            current = content.parent;
+        }
+
+        false
+    }
+
     /// Children of `id` that are visible and active (excluding exiting transition children and
     /// children of hidden elements).
     pub(crate) fn active_children(&self, id: ElementId) -> Vec<ElementId> {
@@ -1058,6 +1090,42 @@ impl TreeRef {
     /// What is done for `id` after each frame is painted, until it is removed.
     pub(crate) fn register_after_paint(&self, id: ElementId, after: Rc<dyn Fn()>) {
         self.borrow_mut().after_paint.insert(id, after);
+    }
+
+    /// Registers a per-frame callback for a time-driven element, removed automatically when `id`
+    /// is removed from the tree.
+    pub(crate) fn register_frame_tick(&self, id: ElementId, tick: FrameTick) {
+        self.borrow_mut().frame_ticks.insert(id, tick);
+    }
+
+    /// Advances all registered frame-clock elements for the current `frame_time()`. Returns
+    /// whether any element updated reactive state so callers can flush effects before layout.
+    pub fn tick_frame(&self) -> bool {
+        let entries: Vec<(ElementId, FrameTick)> = {
+            let tree = self.borrow();
+
+            if tree.frame_ticks.is_empty() {
+                return false;
+            }
+
+            tree.frame_ticks
+                .iter()
+                .map(|(&id, tick)| (id, tick.clone()))
+                .collect()
+        };
+        let mut changed = false;
+
+        for (id, tick) in entries {
+            if !self.contains(id) {
+                continue;
+            }
+
+            let visible = !self.is_hidden_in_ancestry(id);
+
+            changed |= tick(visible);
+        }
+
+        changed
     }
 
     /// Does what the elements that asked in the last layout want done, outside it. Returns whether
@@ -1650,6 +1718,7 @@ impl TreeRef {
             held,
             syncs,
             after_paint,
+            frame_ticks,
             size_observers,
         } = taken;
 
@@ -1659,6 +1728,7 @@ impl TreeRef {
 
         drop(syncs);
         drop(after_paint);
+        drop(frame_ticks);
         drop(size_observers);
         drop(held);
         drop(kinds);

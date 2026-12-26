@@ -29,6 +29,8 @@ use std::rc::Rc;
 
 /// How long the ring that shows activity takes to turn once, in seconds.
 pub const RING_PERIOD: f64 = 1.0;
+/// Fraction of a full turn covered by the indeterminate spinning ring arc by default.
+pub const RING_SWEEP: f32 = 0.25;
 /// How long a segment of the bar that shows activity takes to cross it, in seconds.
 const BAR_PERIOD: f64 = 1.4;
 
@@ -219,6 +221,8 @@ struct Indicator {
     thickness: Option<f32>,
     diameter: Option<f32>,
     line_width: Option<f32>,
+    ring_sweep: f32,
+    ring_period: f64,
     track: Prop<Color>,
     fill: Option<Prop<Color>>,
     fraction: Prop<Option<f32>>,
@@ -268,6 +272,8 @@ impl ViewNode for Indicator {
                 diameter: 0.0,
                 line_width: 0.0,
             },
+            ring_sweep: self.ring_sweep,
+            ring_period: self.ring_period,
             fraction: None,
             shown: Animated::new(0.0),
             track: Color::CLEAR,
@@ -378,17 +384,28 @@ impl ViewNode for Indicator {
 
         let mut matched = false;
         let look = self.look;
+        let ring_sweep = self.ring_sweep;
+        let ring_period = self.ring_period;
 
         context
             .tree()
             .update_kind::<IndicatorElement>(id, |element| {
                 matched = true;
 
-                if element.look == look {
-                    Change::None
-                } else {
-                    element.look = look;
+                let look_changed = element.look != look;
+                let ring_changed =
+                    element.ring_sweep != ring_sweep || element.ring_period != ring_period;
+
+                element.look = look;
+                element.ring_sweep = ring_sweep;
+                element.ring_period = ring_period;
+
+                if look_changed {
                     Change::Layout
+                } else if ring_changed {
+                    Change::Paint
+                } else {
+                    Change::None
                 }
             });
 
@@ -414,6 +431,8 @@ impl ViewNode for Indicator {
 struct IndicatorElement {
     look: Look,
     metrics: Metrics,
+    ring_sweep: f32,
+    ring_period: f64,
     /// From 0 to 1; none while busy.
     fraction: Option<f32>,
     /// What the bar or the ring shows while there is a fraction: it glides to it when it changes
@@ -553,9 +572,10 @@ impl IndicatorElement {
         ));
 
         // In turns, clockwise from the top.
+        let period = self.ring_period;
         let (start, sweep) = match self.fraction.map(|_| self.shown.current().clamp(0.0, 1.0)) {
             Some(fraction) => (0.0, fraction),
-            None => (((seconds_now() % RING_PERIOD) / RING_PERIOD) as f32, 0.25),
+            None => (((seconds_now() % period) / period) as f32, self.ring_sweep),
         };
 
         if sweep <= 0.0 {
@@ -590,10 +610,12 @@ impl IndicatorElement {
 fn indicator(
     look: Look,
     sizes: (Option<f32>, Option<f32>, Option<f32>),
+    ring: (f32, f64),
     colors: (Option<Prop<Color>>, Option<Prop<Color>>),
     progress: ProgressConfiguration,
 ) -> View {
     let (thickness, diameter, line_width) = sizes;
+    let (ring_sweep, ring_period) = ring;
     let (track, fill) = colors;
 
     View::new(Indicator {
@@ -601,6 +623,8 @@ fn indicator(
         thickness,
         diameter,
         line_width,
+        ring_sweep,
+        ring_period,
         track: track.unwrap_or_else(|| ThemeColor::Outline.into_prop()),
         fill,
         fraction: progress.fraction_prop(),
@@ -650,6 +674,7 @@ impl ProgressStyle for LinearProgressStyle {
         indicator(
             Look::Bar,
             (self.thickness, None, None),
+            (RING_SWEEP, RING_PERIOD),
             (self.track.clone(), self.fill.clone()),
             progress,
         )
@@ -663,6 +688,8 @@ pub struct CircularProgressStyle {
     fill: Option<Prop<Color>>,
     size: Option<f32>,
     line_width: Option<f32>,
+    sweep: Option<f32>,
+    period: Option<f64>,
 }
 
 #[crate::dot_helpers]
@@ -700,6 +727,24 @@ impl CircularProgressStyle {
 
         self
     }
+
+    /// Length of the indeterminate spinning arc as a fraction of a full turn (`0.0..=1.0`,
+    /// defaults to [`RING_SWEEP`]). Non-finite values fall back to the default.
+    pub fn sweep(mut self, sweep: impl Number) -> Self {
+        let sweep = sweep.to_f32();
+        self.sweep = sweep.is_finite().then(|| sweep.clamp(0.0, 1.0));
+
+        self
+    }
+
+    /// Duration of one full revolution of the indeterminate arc, in seconds (defaults to
+    /// [`RING_PERIOD`]). Non-finite or non-positive values fall back to the default.
+    pub fn period(mut self, seconds: impl Number) -> Self {
+        let seconds = f64::from(seconds.to_f32());
+        self.period = (seconds.is_finite() && seconds > 0.0).then_some(seconds);
+
+        self
+    }
 }
 
 impl ProgressStyle for CircularProgressStyle {
@@ -707,6 +752,10 @@ impl ProgressStyle for CircularProgressStyle {
         indicator(
             Look::Ring,
             (None, self.size, self.line_width),
+            (
+                self.sweep.unwrap_or(RING_SWEEP),
+                self.period.unwrap_or(RING_PERIOD),
+            ),
             (self.track.clone(), self.fill.clone()),
             progress,
         )
@@ -720,6 +769,12 @@ pub struct DefaultProgressStyle;
 
 impl ProgressStyle for DefaultProgressStyle {
     fn make_body(&self, progress: ProgressConfiguration) -> View {
-        indicator(Look::Default, (None, None, None), (None, None), progress)
+        indicator(
+            Look::Default,
+            (None, None, None),
+            (RING_SWEEP, RING_PERIOD),
+            (None, None),
+            progress,
+        )
     }
 }
