@@ -1180,6 +1180,7 @@ impl ElementKind for ScrollElement {
 
         drop(state);
 
+        layout.set_taken_offset(id, self.content_offset());
         layout.place(content, Point::new(x, y), inner);
     }
 

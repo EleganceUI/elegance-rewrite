@@ -355,6 +355,75 @@ impl IntoProp<EdgeInsets> for f32 {
     }
 }
 
+// Item keys for matched geometry and reactive key lookups.
+macro_rules! item_key_numbers {
+    ($($t:ty),*) => {$(
+        impl IntoProp<crate::view::foreach::ItemKey> for $t {
+            fn into_prop(self) -> Prop<crate::view::foreach::ItemKey> {
+                Prop::Value(crate::view::foreach::IntoItemKey::into_item_key(self))
+            }
+        }
+    )*};
+}
+
+item_key_numbers!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+
+impl IntoProp<crate::view::foreach::ItemKey> for &str {
+    fn into_prop(self) -> Prop<crate::view::foreach::ItemKey> {
+        Prop::Value(crate::view::foreach::ItemKey::Text(self.to_owned()))
+    }
+}
+
+impl IntoProp<crate::view::foreach::ItemKey> for String {
+    fn into_prop(self) -> Prop<crate::view::foreach::ItemKey> {
+        Prop::Value(crate::view::foreach::ItemKey::Text(self))
+    }
+}
+
+impl IntoProp<crate::view::foreach::ItemKey> for &String {
+    fn into_prop(self) -> Prop<crate::view::foreach::ItemKey> {
+        Prop::Value(crate::view::foreach::ItemKey::Text(self.clone()))
+    }
+}
+
+impl<F: Fn() -> K + 'static, K: crate::view::foreach::IntoItemKey>
+    IntoProp<crate::view::foreach::ItemKey> for F
+{
+    fn into_prop(self) -> Prop<crate::view::foreach::ItemKey> {
+        Prop::from_fn(move || self().into_item_key())
+    }
+}
+
+macro_rules! reactive_item_keys {
+    ($($t:ty),*) => {$(
+        impl IntoProp<crate::view::foreach::ItemKey> for State<$t> {
+            fn into_prop(self) -> Prop<crate::view::foreach::ItemKey> {
+                Prop::from_fn(move || crate::view::foreach::IntoItemKey::into_item_key(self.get()))
+            }
+        }
+
+        impl IntoProp<crate::view::foreach::ItemKey> for Binding<$t> {
+            fn into_prop(self) -> Prop<crate::view::foreach::ItemKey> {
+                Prop::from_fn(move || crate::view::foreach::IntoItemKey::into_item_key(self.get()))
+            }
+        }
+
+        impl IntoProp<crate::view::foreach::ItemKey> for Computed<$t> {
+            fn into_prop(self) -> Prop<crate::view::foreach::ItemKey> {
+                Prop::from_fn(move || crate::view::foreach::IntoItemKey::into_item_key(self.get()))
+            }
+        }
+
+        impl IntoProp<crate::view::foreach::ItemKey> for Signal<$t> {
+            fn into_prop(self) -> Prop<crate::view::foreach::ItemKey> {
+                Prop::from_fn(move || crate::view::foreach::IntoItemKey::into_item_key(self.get()))
+            }
+        }
+    )*};
+}
+
+reactive_item_keys!(i32, i64, usize, String);
+
 /// A number of any type, as a length in points: what a view takes where a plain `12` or `12.0`
 /// reads naturally, as in `VStack(spacing: 12)`.
 pub trait Number: Copy {

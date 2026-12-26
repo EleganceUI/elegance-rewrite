@@ -35,8 +35,9 @@ use elg_paint::{BlendMode, Color, ShapeStyle, UnitPoint};
 use elg_platform::{AccessRole, Key, PointerButton, TitleBar};
 use elg_ui::{
     ColorScheme, ContentMode, FloatingAlignment, FloatingBoundary, FloatingEdge, FloatingOverflow,
-    Font, GesturePriority, IntoProp, PageTransition, PointerStyle, Prop, ScrollAxes, TabPlacement,
-    TextAlignment, ThemeBlur, ThemeColor, TruncationMode, Weight, WindowControlsStyle,
+    Font, GesturePriority, IntoProp, MatchedGeometryProperties, PageTransition, PointerStyle, Prop,
+    ScrollAxes, TabPlacement, TextAlignment, ThemeBlur, ThemeColor, TruncationMode, Weight,
+    WindowControlsStyle,
 };
 
 /// `.name` in `elg!`: a value whose type is the name, spelled with [`chars`].
@@ -309,6 +310,11 @@ dots! {
     skew_y { KeyframeProperty => KeyframeProperty::SkewY }
     blur { KeyframeProperty => KeyframeProperty::Blur }
     slide { Transition => Transition::slide(), PageTransition => PageTransition::Slide }
+
+    // Matched geometry properties.
+    frame { MatchedGeometryProperties => MatchedGeometryProperties::Frame }
+    position { MatchedGeometryProperties => MatchedGeometryProperties::Position }
+    size { MatchedGeometryProperties => MatchedGeometryProperties::Size }
 
     // Blend modes.
     normal { BlendMode => BlendMode::Normal, GesturePriority => GesturePriority::Normal }

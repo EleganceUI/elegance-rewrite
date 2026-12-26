@@ -110,13 +110,13 @@ pub mod __private {
             EnvironmentExt as _, EventExt as _, FloatingContainerExt as _, FloatingExt as _,
             FocusExt as _, FontExt as _, GridExt as _, ImplicitAnimationExt as _,
             KeyframeAnimatorExt as _, LayoutAnimationExt as _, LayoutValueExt as _,
-            LifecycleExt as _, LinkExt as _, MenuStyleExt as _, ModifierProtocolsExt as _,
-            NavigationStackStyleExt as _, NumberInputExt as _, PaneExt as _, PickerExt as _,
-            PopoverExt as _, ProgressExt as _, RangeSliderExt as _, RowStyleExt as _,
-            SelectionExt as _, ShapeExt as _, SheetExt as _, SizeObserverExt as _, SliderExt as _,
-            StepperExt as _, TabViewExt as _, TableExt as _, TextExt as _, TextFieldExt as _,
-            TintExt as _, ToggleExt as _, TokensExt as _, TooltipExt as _, TransitionExt as _,
-            ViewExt as _, ViewModifierExt as _,
+            LifecycleExt as _, LinkExt as _, MatchedGeometryExt as _, MenuStyleExt as _,
+            ModifierProtocolsExt as _, NavigationStackStyleExt as _, NumberInputExt as _,
+            PaneExt as _, PickerExt as _, PopoverExt as _, ProgressExt as _, RangeSliderExt as _,
+            RowStyleExt as _, SelectionExt as _, ShapeExt as _, SheetExt as _,
+            SizeObserverExt as _, SliderExt as _, StepperExt as _, TabViewExt as _, TableExt as _,
+            TextExt as _, TextFieldExt as _, TintExt as _, ToggleExt as _, TokensExt as _,
+            TooltipExt as _, TransitionExt as _, ViewExt as _, ViewModifierExt as _,
         };
     }
 
