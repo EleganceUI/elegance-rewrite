@@ -85,6 +85,29 @@ fn the_axes_of_a_scroll_view_are_a_dot_value() {
     assert_eq!(content_width_of(across.into_view()), 300.0);
 }
 
+#[test]
+fn image_interpolation_rendering_mode_and_focal_content_mode_use_dot_values() {
+    let view = elg! {
+        Image(Vec::<u8>::new())
+            .interpolation(.nearest)
+            .rendering_mode(.template)
+            .content_mode(.fill, anchor: .top)
+            .crop(Rect::new(0.0, 0.0, 0.5, 0.5))
+    };
+
+    assert_eq!(size_of(view.into_view()), (200.0, 300.0));
+
+    let linear_original = elg! {
+        Image(Vec::<u8>::new())
+            .interpolation(.linear)
+            .rendering_mode(.original)
+            .content_mode(.fit)
+            .content_position(.bottom_trailing)
+    };
+
+    assert_eq!(size_of(linear_original.into_view()), (200.0, 300.0));
+}
+
 fn content_width_of(view: View) -> f32 {
     let tree = TreeRef::new();
     let mount = Mount::new(&tree, &view, EnvironmentValues::new());

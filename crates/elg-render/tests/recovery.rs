@@ -35,6 +35,8 @@ fn busy_scene(fonts: &elg_text::FontLibrary, font: elg_text::FontId) -> Scene {
             uv: Rect::new(0.0, 0.0, 1.0, 1.0),
             image: picture,
             opacity: 1.0,
+            interpolation: elg_render::display::ImageInterpolation::Linear,
+            tint: None,
         }),
         layer(
             Rect::new(4.0, 40.0, 60.0, 20.0),

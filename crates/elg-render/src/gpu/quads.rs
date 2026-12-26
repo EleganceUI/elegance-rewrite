@@ -1,9 +1,9 @@
 //! Turning a scene into quad instances.
 
 use crate::display::{
-    BoxShadowCommand, Command, ContentMode, GlyphRun, Image, ImageCommand, InnerShadowCommand,
-    Layer, PathCommand, RectCommand, Scene, Scroll, VideoCommand, VideoFrame, VideoFrames,
-    content_bounds,
+    BoxShadowCommand, Command, ContentMode, GlyphRun, Image, ImageCommand, ImageInterpolation,
+    InnerShadowCommand, Layer, PathCommand, RectCommand, Scene, Scroll, VideoCommand, VideoFrame,
+    VideoFrames, content_bounds,
 };
 use crate::gpu::tiles::{TILE_SIDE, TileKey, TileLookup, TileUse};
 use crate::gpu::{Effects, GlyphPlacements, PathMask, glyph_key};
@@ -20,7 +20,7 @@ use std::sync::Arc;
 /// What a quad samples besides its own colour.
 #[derive(Debug, Clone)]
 pub enum Source {
-    Image(Arc<Image>),
+    Image(Arc<Image>, ImageInterpolation),
     /// A path's coverage mask.
     Mask(PathMask),
     /// The glyph atlas page.
@@ -330,11 +330,21 @@ impl Builder<'_> {
         if rect.is_empty() || c.opacity.is_nan() || c.opacity <= 0.0 {
             return;
         }
+        let opacity = c.opacity.min(1.0);
         let mut quad = self.instance(Kind::Image, rect, clip);
         let uv = c.uv;
         quad.shape = [uv.x, uv.y, uv.max_x(), uv.max_y()];
-        quad.color = [0.0, 0.0, 0.0, c.opacity.min(1.0)];
-        self.push(quad, Some(Source::Image(c.image.clone())));
+        if let Some(tint) = c.tint {
+            let tinted = tint.with_alpha(tint.a * opacity);
+            if tinted.a <= 0.0 {
+                return;
+            }
+            quad.color = tinted.to_linear_premultiplied();
+            quad.params[2] = 1.0;
+        } else {
+            quad.color = [0.0, 0.0, 0.0, opacity];
+        }
+        self.push(quad, Some(Source::Image(c.image.clone(), c.interpolation)));
     }
 
     fn video(&mut self, c: &VideoCommand, clip: &ClipState) {

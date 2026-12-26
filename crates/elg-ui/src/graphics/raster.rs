@@ -3,7 +3,6 @@
 
 use elg_core::log_warning;
 use elg_reactive::{State, without_scope};
-use elg_render::display::Image as Pixels;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,23 +12,23 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use elg_media::{
-    ImageInfo, ImageLimits, ImageSource, decode_image, max_texture_side, probe_image,
-    set_max_texture_side,
+    DecodedFrame, DecodedImage, ImageInfo, ImageLimits, ImageLoopCount, ImageSource, decode_image,
+    decode_image_frames, max_texture_side, probe_image, set_max_texture_side,
 };
 
 /// An image that views show, shared by the views of the same source. UI thread only.
 pub(crate) struct ImageAsset {
     pub info: ImageInfo,
     pub failed: bool,
-    /// The pixels, once they are decoded.
-    pub pixels: State<Option<Arc<Pixels>>>,
+    /// The decoded pixels or animation frames, once decoded.
+    pub decoded: State<Option<Arc<DecodedImage>>>,
 }
 
 /// The pixels belong to no view: the views that show the asset come and go, and the first to make
 /// it must not take them with it when it ends.
 impl Drop for ImageAsset {
     fn drop(&mut self) {
-        self.pixels.dispose();
+        self.decoded.dispose();
     }
 }
 
@@ -146,7 +145,7 @@ pub(crate) fn load_asset(source: &ImageSource, limits: ImageLimits) -> Rc<ImageA
                 height: 0,
             },
             failed: true,
-            pixels: without_scope(|| State::new(None)),
+            decoded: without_scope(|| State::new(None)),
         })
     };
     let bytes: Arc<[u8]> = match source {
@@ -172,22 +171,26 @@ pub(crate) fn load_asset(source: &ImageSource, limits: ImageLimits) -> Rc<ImageA
     let asset = Rc::new(ImageAsset {
         info,
         failed: false,
-        pixels: without_scope(|| State::new(None)),
+        decoded: without_scope(|| State::new(None)),
     });
 
     ASSETS.with(|assets| assets.borrow_mut().insert(key, Rc::downgrade(&asset)));
     BY_ID.with(|assets| assets.borrow_mut().insert(id, Rc::downgrade(&asset)));
 
     let job: Job = Box::new(move || {
-        match decode_image(&bytes, &limits) {
-            Ok(pixels) => elg_core::ui_tasks::post_to_ui_thread(move || {
-                // Nobody that shows it any more: nothing to give.
-                let alive = BY_ID.with(|assets| assets.borrow().get(&id).and_then(Weak::upgrade));
+        match decode_image_frames(&bytes, &limits) {
+            Ok(decoded) => {
+                let decoded = Arc::new(decoded);
+                elg_core::ui_tasks::post_to_ui_thread(move || {
+                    // Nobody that shows it any more: nothing to give.
+                    let alive =
+                        BY_ID.with(|assets| assets.borrow().get(&id).and_then(Weak::upgrade));
 
-                if let Some(asset) = alive {
-                    asset.pixels.set(Some(pixels));
-                }
-            }),
+                    if let Some(asset) = alive {
+                        asset.decoded.set(Some(decoded));
+                    }
+                });
+            }
             Err(error) => log_warning(&format!("Image: {name}: {error}")),
         }
     });

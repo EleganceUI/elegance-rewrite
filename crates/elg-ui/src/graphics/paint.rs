@@ -668,13 +668,19 @@ pub(crate) fn paint_composited(
     frame: Rect,
     list: &mut DisplayList,
 ) {
-    list.absorb(&inner);
-
     let opacity = if effect.opacity.is_nan() {
         1.0
     } else {
         effect.opacity.clamp(0.0, 1.0)
     };
+
+    if opacity <= 0.0 {
+        list.animating |= inner.animating;
+
+        return;
+    }
+
+    list.absorb(&inner);
     let blur = if effect.blur.is_finite() {
         effect.blur.max(0.0)
     } else {

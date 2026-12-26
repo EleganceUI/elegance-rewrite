@@ -1,6 +1,8 @@
 //! Drawing a scene into a target.
 
-use crate::display::{Damage, PixelRect, Scene, ScrollChanges, VideoFrames, duplicate_scroll_ids};
+use crate::display::{
+    Damage, ImageInterpolation, PixelRect, Scene, ScrollChanges, VideoFrames, duplicate_scroll_ids,
+};
 use crate::gpu::quad::{Draw, Run};
 use crate::gpu::retention::share_budget;
 use crate::gpu::{
@@ -30,7 +32,7 @@ pub struct RenderReport {
 /// Which texture a stretch of instances samples.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RunKey {
-    Image(u64),
+    Image(u64, ImageInterpolation),
     Mask(MaskKey),
     Atlas,
     Video(u64, u64),
@@ -261,7 +263,7 @@ impl Renderer {
         let mut current: Option<RunKey> = None;
         for (index, source) in batch.sources.iter().enumerate() {
             let key = source.as_ref().map(|s| match s {
-                Source::Image(image) => RunKey::Image(image.id()),
+                Source::Image(image, interpolation) => RunKey::Image(image.id(), *interpolation),
                 Source::Mask(mask) => RunKey::Mask(mask.key(samples)),
                 Source::Atlas => RunKey::Atlas,
                 Source::Video(frame) => RunKey::Video(frame.source, frame.frame_id),
@@ -300,12 +302,16 @@ impl Renderer {
             }
             let mut second = None;
             let group = match source {
-                Some(Source::Image(image)) => self.textures.bind_group_into(
+                Some(Source::Image(image, interpolation)) => self.textures.bind_group_into(
                     context,
                     encoder,
                     image,
-                    &pipeline.image_layout,
-                    &pipeline.sampler,
+                    *interpolation,
+                    crate::gpu::images::ImageBindings {
+                        layout: &pipeline.image_layout,
+                        linear: &pipeline.sampler,
+                        nearest: &pipeline.nearest_sampler,
+                    },
                     mips,
                 ),
                 Some(Source::Mask(mask)) => self

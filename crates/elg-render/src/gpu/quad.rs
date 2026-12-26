@@ -229,6 +229,8 @@ pub struct QuadPipeline {
     blank_stops: wgpu::TextureView,
     /// The trilinear sampler images are drawn with.
     pub sampler: wgpu::Sampler,
+    /// The nearest-neighbour sampler for crisp pixel-art and sprite images, clamped to mip 0.
+    pub nearest_sampler: wgpu::Sampler,
     scratch: Mutex<QuadScratch>,
 }
 
@@ -430,6 +432,15 @@ impl QuadPipeline {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("quad nearest"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: 0.0,
+            ..Default::default()
+        });
         let image = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("quad blank"),
             layout: &image_layout,
@@ -469,6 +480,7 @@ impl QuadPipeline {
             image_layout,
             frame_layout,
             sampler,
+            nearest_sampler,
             image,
             blank_stops,
             scratch: Mutex::new(QuadScratch {

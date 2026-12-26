@@ -38,8 +38,8 @@ pub use elg_render::display::{
 pub use feed::{FeedSender, VideoFeed};
 pub use gpu_image::{GpuImage, GpuImageFrame, GpuImageSender};
 pub use raster::{
-    ImageInfo, ImageLimits, ImageSource, decode_image, max_texture_side, probe_image,
-    set_max_texture_side,
+    DecodedFrame, DecodedImage, ImageInfo, ImageLimits, ImageLoopCount, ImageSource, decode_image,
+    decode_image_frames, max_texture_side, probe_image, set_max_texture_side,
 };
 pub use recorder::{AudioRecorder, AudioRecorderOptions, SamplesFn};
 pub use remote::{Remote, RemoteSetter};

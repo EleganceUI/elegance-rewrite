@@ -2,9 +2,9 @@
 
 use crate::controls::progress::Progress;
 use crate::floating::tooltip::TooltipExt;
-use crate::graphics::image::Image;
+use crate::graphics::image::{Image, ImageInterpolation, ImageRenderingMode};
 use crate::graphics::raster::{ImageLimits, probe_image};
-use crate::layout::modifiers::{ContentMode, ViewExt};
+use crate::layout::modifiers::ContentMode;
 use crate::styles::theme::ThemeColor;
 use crate::text::font::FontExt;
 use crate::tree::ElementId;
@@ -12,6 +12,7 @@ use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_core::log_warning;
 use elg_core::ui_tasks::post_ui_task;
 use elg_net::{FetchOptions, FetchTask, HttpCache, Response, fetch};
+use elg_paint::UnitPoint;
 use elg_reactive::State;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -35,6 +36,14 @@ pub struct AsyncImageOptions {
     pub scale: f32,
     /// With the default content: the picture takes the room it is given, keeping its shape this way.
     pub content_mode: Option<ContentMode>,
+    /// Focal alignment point (`object-position`) used with `content_mode`; defaults to centre.
+    pub content_position: UnitPoint,
+    /// How texels are sampled when scaled.
+    pub interpolation: ImageInterpolation,
+    /// Whether the picture is drawn with its original colours or as a monochrome template.
+    pub rendering_mode: ImageRenderingMode,
+    /// Whether an animated image plays automatically.
+    pub playing: bool,
     pub max_pixels: u64,
     pub max_side: u32,
     /// Whether what is fetched is kept on disk, where the image cache has a place for it.
@@ -46,6 +55,10 @@ impl Default for AsyncImageOptions {
         Self {
             scale: 1.0,
             content_mode: None,
+            content_position: UnitPoint::CENTER,
+            interpolation: ImageInterpolation::Linear,
+            rendering_mode: ImageRenderingMode::Original,
+            playing: true,
             max_pixels: ImageLimits::DEFAULT_MAX_PIXELS,
             max_side: ImageLimits::DEFAULT_MAX_SIDE,
             disk_cache: true,
@@ -197,6 +210,9 @@ struct Loader {
     url: RefCell<String>,
     limits: Cell<ImageLimits>,
     scale: Cell<f32>,
+    interpolation: Cell<ImageInterpolation>,
+    rendering_mode: Cell<ImageRenderingMode>,
+    playing: Cell<bool>,
     disk_cache: Cell<bool>,
     generation: Cell<u64>,
     content: RefCell<Rc<dyn Fn(AsyncImagePhase) -> View>>,
@@ -326,6 +342,9 @@ impl Loader {
                     content(AsyncImagePhase::Success(
                         Image::data(bytes)
                             .scale(self.scale.get())
+                            .interpolation(self.interpolation.get())
+                            .rendering_mode(self.rendering_mode.get())
+                            .playing(self.playing.get())
                             .max_pixels(limits.max_pixels)
                             .max_side(limits.max_side),
                     ))
@@ -355,6 +374,9 @@ impl ViewNode for AsyncImageNode {
             url: RefCell::new(self.url.clone()),
             limits: Cell::new(limits),
             scale: Cell::new(self.options.scale),
+            interpolation: Cell::new(self.options.interpolation),
+            rendering_mode: Cell::new(self.options.rendering_mode),
+            playing: Cell::new(self.options.playing),
             disk_cache: Cell::new(self.options.disk_cache),
             generation: Cell::new(DOWNLOADS.with(|downloads| downloads.borrow().generation)),
             content: RefCell::new(self.content.clone()),
@@ -430,11 +452,20 @@ impl ViewNode for AsyncImageNode {
 
         *loader.content.borrow_mut() = self.content.clone();
         loader.scale.set(self.options.scale);
+        loader.interpolation.set(self.options.interpolation);
+        loader.rendering_mode.set(self.options.rendering_mode);
+        loader.playing.set(self.options.playing);
 
         if refetch {
             // Keep the previously loaded image visible until the new fetch finishes or fails.
             loader.reload(self.url.clone(), limits, self.options.disk_cache);
         } else if self.options.scale.to_bits() != old.options.scale.to_bits()
+            || self.options.interpolation != old.options.interpolation
+            || self.options.rendering_mode != old.options.rendering_mode
+            || self.options.playing != old.options.playing
+            || self.options.content_mode != old.options.content_mode
+            || self.options.content_position.x.to_bits() != old.options.content_position.x.to_bits()
+            || self.options.content_position.y.to_bits() != old.options.content_position.y.to_bits()
             || !Rc::ptr_eq(&self.content, &old.content)
         {
             loader.version.set(loader.version.peek() + 1);
@@ -463,6 +494,7 @@ pub fn async_image_with(
 /// picture with the reason as its tooltip when it is not.
 pub fn async_image(url: impl Into<String>, options: AsyncImageOptions) -> View {
     let mode = options.content_mode;
+    let position = options.content_position;
 
     async_image_with(url, options, move |phase| match phase {
         AsyncImagePhase::Loading => Progress::indeterminate().into_view(),
@@ -472,9 +504,8 @@ pub fn async_image(url: impl Into<String>, options: AsyncImageOptions) -> View {
             .tooltip(error),
         AsyncImagePhase::Success(image) => match mode {
             Some(mode) => image
-                .resizable()
-                .into_view()
-                .aspect_ratio_with(|o| o.mode(mode)),
+                .content_mode_with(mode, |o| o.anchor(position))
+                .into_view(),
             None => image.into_view(),
         },
     })

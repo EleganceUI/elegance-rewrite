@@ -11,8 +11,8 @@ mod video;
 
 pub use command::{
     BoxShadowCommand, Clip, Command, ContentMode, FrameSource, GlyphRun, Image, ImageCommand,
-    InnerShadowCommand, Layer, PathCommand, PlacedGlyph, RectCommand, Scene, Scroll, VideoCommand,
-    any_command, visit_commands,
+    ImageInterpolation, InnerShadowCommand, Layer, PathCommand, PlacedGlyph, RectCommand, Scene,
+    Scroll, VideoCommand, any_command, visit_commands,
 };
 pub(crate) use damage::damage_from_flat;
 pub use damage::{Damage, PixelRect, damage, damage_in, damage_with};
