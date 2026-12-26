@@ -2,8 +2,8 @@
 //! platform tells them. Positions need nothing: they are in the points of the page, which are CSS
 //! pixels, as they come.
 
-use crate::translate::POINTS_PER_NOTCH;
-use crate::{Key, Modifiers, PointerButton};
+use crate::translate::{Clicks, POINTS_PER_NOTCH, TouchTracker};
+use crate::{InputEvent, Key, Modifiers, PointerButton, WindowId};
 
 /// How far a line of a wheel that scrolls by lines goes, in points: browsers that scroll by lines
 /// go three of them for a notch.
@@ -211,6 +211,127 @@ pub fn byte_of_utf16(text: &str, index: u32) -> usize {
     text.len()
 }
 
+/// Converts a DOM `PointerEvent.pointerId` into the `u64` contact key used by `TouchTracker`.
+fn touch_id_of(pointer_id: i32) -> u64 {
+    u64::from(u32::from_ne_bytes(pointer_id.to_ne_bytes()))
+}
+
+/// Translates DOM touch `PointerEvent`s for one window into [`InputEvent`]s, including 2-finger
+/// pinch ([`InputEvent::Magnify`]) and twist ([`InputEvent::Rotate`]) gesture synthesis.
+pub struct TouchTranslator {
+    window: WindowId,
+    tracker: TouchTracker,
+    clicks: Clicks,
+    last_position: (f32, f32),
+}
+
+impl TouchTranslator {
+    pub fn new(window: WindowId) -> Self {
+        Self {
+            window,
+            tracker: TouchTracker::default(),
+            clicks: Clicks::default(),
+            last_position: (0.0, 0.0),
+        }
+    }
+
+    /// Translates a DOM `pointerdown` event with `pointerType === "touch"`.
+    pub fn down(
+        &mut self,
+        pointer_id: i32,
+        is_primary: bool,
+        position: (f32, f32),
+        modifiers: Modifiers,
+        now: f64,
+    ) -> Vec<InputEvent> {
+        let mut events = Vec::new();
+
+        // If the browser starts a new primary touch while old contacts never received up/cancel,
+        // cancel the stale session cleanly first.
+        if is_primary && self.tracker.has_active_touches() {
+            events.extend(self.cancel_all());
+        }
+
+        events.extend(self.tracker.started(
+            self.window,
+            touch_id_of(pointer_id),
+            position,
+            modifiers,
+            now,
+            &mut self.clicks,
+        ));
+
+        if let Some(last) = self.tracker.last_position() {
+            self.last_position = last;
+        }
+
+        events
+    }
+
+    /// Translates a DOM `pointermove` event with `pointerType === "touch"`.
+    pub fn move_to(
+        &mut self,
+        pointer_id: i32,
+        position: (f32, f32),
+        modifiers: Modifiers,
+    ) -> Vec<InputEvent> {
+        let events = self.tracker.moved(
+            self.window,
+            touch_id_of(pointer_id),
+            position,
+            modifiers,
+            &mut self.clicks,
+        );
+
+        if let Some(last) = self.tracker.last_position() {
+            self.last_position = last;
+        }
+
+        events
+    }
+
+    /// Translates a DOM `pointerup` event with `pointerType === "touch"`.
+    pub fn up(
+        &mut self,
+        pointer_id: i32,
+        position: (f32, f32),
+        modifiers: Modifiers,
+    ) -> Vec<InputEvent> {
+        let events = self.tracker.ended(
+            self.window,
+            touch_id_of(pointer_id),
+            position,
+            modifiers,
+            &mut self.clicks,
+        );
+
+        if let Some(last) = self.tracker.last_position() {
+            self.last_position = last;
+        } else {
+            self.last_position = position;
+        }
+
+        events
+    }
+
+    /// Translates a DOM `pointercancel` event with `pointerType === "touch"`.
+    pub fn cancel(&mut self, pointer_id: i32, position: (f32, f32)) -> Vec<InputEvent> {
+        self.tracker.cancelled(
+            self.window,
+            touch_id_of(pointer_id),
+            position,
+            self.last_position,
+            &mut self.clicks,
+        )
+    }
+
+    /// Cancels all active touches and any active synthesized 2-finger gesture (e.g. on blur or tab hide).
+    pub fn cancel_all(&mut self) -> Vec<InputEvent> {
+        self.tracker
+            .cancel_all(self.window, self.last_position, &mut self.clicks)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +520,103 @@ mod tests {
         assert!(!keeps_key_from_browser(Key::Letter('R'), none));
         assert!(!keeps_key_from_browser(Key::Function(5), none));
         assert!(!keeps_key_from_browser(Key::Function(12), none));
+    }
+
+    #[test]
+    fn web_touch_translator_synthesizes_pinch_and_rotate_and_recovers_stale_primary() {
+        use crate::{GesturePhase, PointerSource};
+
+        let none = Modifiers::default();
+        let mut touch = TouchTranslator::new(WindowId(1));
+
+        // Single-finger tap works unaffected.
+        let down = touch.down(1, true, (10.0, 20.0), none, 0.0);
+        assert_eq!(
+            down,
+            vec![InputEvent::PointerButton {
+                pressed: true,
+                position: (10.0, 20.0),
+                button: PointerButton::Left,
+                clicks: 1,
+                modifiers: none,
+                source: PointerSource::Touch,
+            }]
+        );
+        let moved = touch.move_to(1, (15.0, 25.0), none);
+        assert_eq!(
+            moved,
+            vec![InputEvent::PointerMoved {
+                position: (15.0, 25.0),
+                modifiers: none,
+                source: PointerSource::Touch,
+            }]
+        );
+        let up = touch.up(1, (15.0, 25.0), none);
+        assert_eq!(
+            up,
+            vec![InputEvent::PointerButton {
+                pressed: false,
+                position: (15.0, 25.0),
+                button: PointerButton::Left,
+                clicks: 1,
+                modifiers: none,
+                source: PointerSource::Touch,
+            }]
+        );
+
+        // Two-finger simultaneous pinch + rotate.
+        touch.down(10, true, (100.0, 100.0), none, 1.0);
+        assert!(touch.down(11, false, (200.0, 100.0), none, 1.01).is_empty());
+
+        // Move finger 11 to (100, 300): distance doubles (100 -> 200) and angle turns +90 deg clockwise.
+        let combined = touch.move_to(11, (100.0, 300.0), none);
+        assert!(matches!(combined[0], InputEvent::PointerCancel { .. }));
+        assert!(combined.iter().any(|e| matches!(
+            e,
+            InputEvent::Magnify { amount, phase: GesturePhase::Changed, .. }
+            if (*amount - 1.0).abs() < 1e-4
+        )));
+        assert!(combined.iter().any(|e| matches!(
+            e,
+            InputEvent::Rotate { degrees, phase: GesturePhase::Changed, .. }
+            if (*degrees - 90.0).abs() < 1e-3
+        )));
+
+        // If a new primary touch arrives without up/cancel on the previous pair, cancel cleanly first.
+        let recovered = touch.down(20, true, (5.0, 5.0), none, 2.0);
+        assert_eq!(recovered.len(), 3, "{recovered:?}");
+        assert!(matches!(
+            recovered[0],
+            InputEvent::Magnify {
+                phase: GesturePhase::Cancelled,
+                ..
+            }
+        ));
+        assert!(matches!(
+            recovered[1],
+            InputEvent::Rotate {
+                phase: GesturePhase::Cancelled,
+                ..
+            }
+        ));
+        assert!(matches!(
+            recovered[2],
+            InputEvent::PointerButton {
+                pressed: true,
+                position: (5.0, 5.0),
+                source: PointerSource::Touch,
+                ..
+            }
+        ));
+
+        // Blur / tab-hide cancels active touch cleanly.
+        assert_eq!(
+            touch.cancel_all(),
+            vec![InputEvent::PointerCancel {
+                position: (5.0, 5.0),
+                button: PointerButton::Left,
+                source: PointerSource::Touch,
+            }]
+        );
     }
 }
