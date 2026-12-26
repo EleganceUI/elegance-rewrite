@@ -385,6 +385,36 @@ impl From<Color> for ShapeStyle {
     }
 }
 
+impl From<LinearGradient> for ShapeStyle {
+    fn from(gradient: LinearGradient) -> Self {
+        Self::Linear(gradient)
+    }
+}
+
+impl From<RadialGradient> for ShapeStyle {
+    fn from(gradient: RadialGradient) -> Self {
+        Self::Radial(gradient)
+    }
+}
+
+impl From<EllipticalGradient> for ShapeStyle {
+    fn from(gradient: EllipticalGradient) -> Self {
+        Self::Elliptical(gradient)
+    }
+}
+
+impl From<AngularGradient> for ShapeStyle {
+    fn from(gradient: AngularGradient) -> Self {
+        Self::Angular(gradient)
+    }
+}
+
+impl From<BackdropFill> for ShapeStyle {
+    fn from(backdrop: BackdropFill) -> Self {
+        Self::Backdrop(backdrop)
+    }
+}
+
 impl Interpolate for ShapeStyle {
     /// Colours blend, backdrops blend field by field, anything else snaps to the target.
     fn interpolate(&self, to: &Self, t: f64) -> Self {

@@ -104,9 +104,9 @@ fn top_bar(model: &Rc<Model>) -> View {
         let label_model = model.clone();
         let act_model = model.clone();
 
-        let accent = ThemeColor::Accent.into_prop();
-        let primary = ThemeColor::Primary.into_prop();
-        let icon_color = Prop::from_environment(move |env| {
+        let accent: Prop<elg_paint::Color> = ThemeColor::Accent.into_prop();
+        let primary: Prop<elg_paint::Color> = ThemeColor::Primary.into_prop();
+        let icon_color: Prop<elg_paint::Color> = Prop::from_environment(move |env| {
             if color_model.picking.get() {
                 accent.get(env)
             } else {

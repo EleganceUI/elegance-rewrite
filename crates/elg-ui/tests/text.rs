@@ -152,14 +152,14 @@ fn text_is_in_the_foreground_of_its_environment_unless_it_is_given_a_colour() {
         environment,
     );
 
-    assert_eq!(run_of(&plain.commands(None)).color, primary);
+    assert_eq!(run_of(&plain.commands(None)).solid_color(), Some(primary));
     assert_eq!(
-        run_of(&own.commands(None)).color,
-        Color::new(1.0, 0.0, 0.0, 1.0)
+        run_of(&own.commands(None)).solid_color(),
+        Some(Color::new(1.0, 0.0, 0.0, 1.0))
     );
     assert_eq!(
-        run_of(&inherited.commands(None)).color,
-        Color::new(0.0, 1.0, 0.0, 1.0)
+        run_of(&inherited.commands(None)).solid_color(),
+        Some(Color::new(0.0, 1.0, 0.0, 1.0))
     );
 }
 

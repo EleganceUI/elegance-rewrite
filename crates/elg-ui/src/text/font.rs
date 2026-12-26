@@ -4,9 +4,9 @@
 use crate::environment::prop::Number;
 use crate::environment::prop::{IntoProp, Prop};
 use crate::environment::{EnvironmentKey, EnvironmentValues};
-use crate::styles::theme::ForegroundKey;
+use crate::styles::theme::{ForegroundKey, ForegroundStyleKey};
 use crate::view::{IntoView, View};
-use elg_paint::Color;
+use elg_paint::{Color, ShapeStyle};
 use elg_text::{FontFeature, FontId, FontLibrary};
 use std::sync::Arc;
 
@@ -385,11 +385,33 @@ pub trait FontExt: IntoView + Sized {
         }))
     }
 
-    /// The colour of the text and the shapes that are not filled in another.
-    fn foreground_style(self, color: impl IntoProp<Color>) -> View {
+    /// The fill style (colour, gradient, or backdrop) of the text and shapes inside that have
+    /// none of their own.
+    fn foreground_style(self, style: impl IntoProp<ShapeStyle>) -> View {
         use crate::environment::environment_ext::EnvironmentExt;
 
-        self.environment::<ForegroundKey>(color)
+        let style: Prop<ShapeStyle> = style.into_prop();
+
+        if let Some(ShapeStyle::Color(color)) = style.static_value() {
+            return self
+                .environment::<ForegroundStyleKey>(None)
+                .environment::<ForegroundKey>(*color);
+        }
+
+        let for_color = style.clone();
+        let fallback =
+            Prop::from_environment(move |environment| match for_color.get(environment) {
+                ShapeStyle::Color(c) => c,
+                ShapeStyle::Linear(g) => g.stops.0.first().map_or(Color::WHITE, |s| s.color),
+                ShapeStyle::Radial(g) => g.stops.0.first().map_or(Color::WHITE, |s| s.color),
+                ShapeStyle::Elliptical(g) => g.stops.0.first().map_or(Color::WHITE, |s| s.color),
+                ShapeStyle::Angular(g) => g.stops.0.first().map_or(Color::WHITE, |s| s.color),
+                ShapeStyle::Backdrop(b) => b.tint,
+            });
+        let for_style = Prop::from_environment(move |environment| Some(style.get(environment)));
+
+        self.environment::<ForegroundKey>(fallback)
+            .environment::<ForegroundStyleKey>(for_style)
     }
 
     /// Sets whether the font inside is slanted (italic), keeping its family, size, and weight.

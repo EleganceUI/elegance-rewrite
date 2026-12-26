@@ -8,9 +8,9 @@ use crate::graphics::effects::EffectsExt;
 use crate::graphics::icons::resolve;
 use crate::graphics::paint::DisplayList;
 use crate::graphics::raster::{ImageAsset, ImageLimits, ImageSource, load_asset};
+use crate::graphics::svg::{Svg, SvgDocument};
 use crate::layout::Layout;
 use crate::stacks::{HStack, ZStack};
-use crate::styles::theme::ForegroundKey;
 use crate::text::font::{Font, FontKey};
 use crate::text::{Text, TextAlignment};
 use crate::tree::{Change, ElementId, ElementKind};
@@ -34,6 +34,7 @@ enum Kind {
         limits: ImageLimits,
         resizable: bool,
     },
+    Svg(Svg),
 }
 
 /// An image: an icon of an icon set, which is a glyph of the font of the set, or a picture from a
@@ -94,6 +95,34 @@ impl Image {
         Self::raster(ImageSource::Data(data.into()))
     }
 
+    /// A vector image from inline SVG markup.
+    pub fn svg(markup: impl Into<String>) -> Self {
+        Self {
+            kind: Kind::Svg(Svg::parse(markup)),
+        }
+    }
+
+    /// A vector image from encoded UTF-8 SVG bytes.
+    pub fn svg_data(data: impl Into<std::sync::Arc<[u8]>>) -> Self {
+        Self {
+            kind: Kind::Svg(Svg::data(data)),
+        }
+    }
+
+    /// A vector image from an SVG file on disk.
+    pub fn svg_file(path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            kind: Kind::Svg(Svg::file(path)),
+        }
+    }
+
+    /// A vector image from a pre-parsed [`SvgDocument`].
+    pub fn svg_document(document: std::sync::Arc<SvgDocument>) -> Self {
+        Self {
+            kind: Kind::Svg(Svg::document(document)),
+        }
+    }
+
     /// How many pixels of a picture make a point; below 1 counts as 1.
     pub fn scale(mut self, scale: impl Number) -> Self {
         let scale = scale.to_f32();
@@ -134,8 +163,12 @@ impl Image {
     pub fn resizable(mut self) -> Self {
         match &mut self.kind {
             Kind::Raster { resizable, .. } => *resizable = true,
+            Kind::Svg(svg) => {
+                let updated = svg.clone().resizable();
+                *svg = updated;
+            }
             Kind::Icon { .. } => throw_usage(
-                "resizable() applies to Images of files and data (icons size with .font())",
+                "resizable() applies to Images of files, data, and SVGs (icons size with .font())",
             ),
         }
 
@@ -153,7 +186,7 @@ fn icon_layer(family: &str, glyph: &str, opacity: f32) -> View {
             Font::custom(family.clone(), font.size(), font.font_weight())
         }))
         .foreground_style(Prop::from_environment(|environment| {
-            environment.get::<ForegroundKey>()
+            environment.foreground_style()
         }))
         .line_limit(1)
         .multiline_text_alignment(TextAlignment::Center)
@@ -191,6 +224,7 @@ impl IntoView for Image {
                 limits,
                 resizable,
             }),
+            Kind::Svg(svg) => svg.into_view(),
         }
     }
 }

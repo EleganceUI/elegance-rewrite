@@ -262,7 +262,7 @@ impl ElementKind for EffectElement {
         if let Some(clip) = &self.clip_shape {
             out.badges.clip = true;
             out.property("clip", "yes");
-            if let ShapeKind::RoundedRectangle(radii) = clip {
+            if let ShapeKind::RoundedRectangle(radii, _) = clip {
                 out.metrics.corner_radii = Some(*radii);
             }
         }
@@ -1014,6 +1014,12 @@ pub trait EffectsExt: IntoView + Sized {
     fn corner_radius(self, radius: impl Number) -> View {
         let radius = radius.to_f32();
         self.clip_shape(Shape::rounded_rectangle(radius))
+    }
+
+    /// Clips to a rounded rectangle with continuous (squircle) corner smoothing.
+    fn continuous_corner_radius(self, radius: impl Number) -> View {
+        let radius = radius.to_f32();
+        self.clip_shape(Shape::continuous_rounded_rectangle(radius))
     }
 
     /// Takes hits where `shape`, which fills the view's bounds, is instead of where the content

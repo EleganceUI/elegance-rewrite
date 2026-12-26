@@ -686,7 +686,7 @@ fn the_default_style_lays_rows_out_as_the_reference_does_and_fills_the_selected_
         .commands
         .into_iter()
         .filter_map(|command| match command {
-            elg_render::display::Command::Glyphs(run) => Some(run.color),
+            elg_render::display::Command::Glyphs(run) => run.solid_color(),
             _ => None,
         })
         .collect();

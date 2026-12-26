@@ -280,6 +280,19 @@ impl EnvironmentKey for ForegroundKey {
     }
 }
 
+/// Optional paint style (such as a gradient) for text and shapes that inherit foreground style.
+/// When `None`, views fall back to [`ForegroundKey`].
+pub struct ForegroundStyleKey;
+
+impl EnvironmentKey for ForegroundStyleKey {
+    type Value = Option<ShapeStyle>;
+    const NAME: &'static str = "elg.foreground_style";
+
+    fn default_value(_: &EnvironmentValues) -> Option<ShapeStyle> {
+        None
+    }
+}
+
 /// The colour of what is active: the accent one.
 pub struct TintKey;
 
@@ -303,6 +316,13 @@ impl EnvironmentValues {
     /// The blur for `token` in the theme here. A tracked read.
     pub fn blur(&self, token: ThemeBlur) -> f32 {
         self.get::<ThemeKey>().blur.get(token)
+    }
+
+    /// The active foreground fill style: [`ForegroundStyleKey`] if set, otherwise
+    /// [`ForegroundKey`] as a solid colour. A tracked read.
+    pub fn foreground_style(&self) -> ShapeStyle {
+        self.get::<ForegroundStyleKey>()
+            .unwrap_or_else(|| ShapeStyle::Color(self.get::<ForegroundKey>()))
     }
 }
 

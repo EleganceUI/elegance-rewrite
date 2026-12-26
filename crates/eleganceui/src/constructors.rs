@@ -36,6 +36,7 @@ constructor!(Separator for elg_ui::Separator;);
 constructor!(EmptyView for crate::controls::EmptyView;);
 constructor!(Text for elg_ui::Text; content: A);
 constructor!(Image for elg_ui::Image; source: A);
+constructor!(Svg for elg_ui::Svg; source: A);
 constructor!(RoundedRectangle for crate::shapes::RoundedRectangle; radii: A);
 constructor!(Canvas for crate::controls::Canvas; draw: A);
 constructor!(Label for elg_ui::Label; title: A, icon: B);

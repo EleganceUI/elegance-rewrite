@@ -31,13 +31,13 @@ impl GlyphRun {
         layout: &TextLayout,
         kind: FieldKind,
         size: f32,
-        color: Color,
+        fill: impl Into<ShapeStyle>,
         origin: Point,
         frame_width: f32,
         alignment: TextAlignment,
         scale: f32,
     ) -> Vec<Command> {
-        let look = TextLook::plain(color);
+        let look = TextLook::plain(fill);
 
         Self::from_layout_with(
             fonts,
@@ -52,10 +52,10 @@ impl GlyphRun {
         )
     }
 
-    /// [`from_layout`](Self::from_layout) with a colour of its own for the glyphs of each run: the
-    /// plain glyphs are grouped by font and colour, and the colours of colour glyphs that are the
-    /// text's are the colour of the run they are in. Placeholders, which are the room of something
-    /// else, are not drawn.
+    /// [`from_layout`](Self::from_layout) with a fill of its own for the glyphs of each run: the
+    /// plain glyphs are grouped by font and fill, and the colours of colour glyphs that are the
+    /// text's are derived from the fill of the run they are in. Placeholders, which are the room
+    /// of something else, are not drawn.
     #[allow(clippy::too_many_arguments)]
     pub fn from_layout_with(
         fonts: &FontLibrary,
@@ -81,12 +81,20 @@ impl GlyphRun {
                     continue;
                 }
 
-                let color = look.color_of(glyph.run);
+                let fill = look.fill_of(glyph.run);
+                let color = fallback_color(&fill);
                 let at = Point::new(left + glyph.x + glyph.x_offset, baseline - glyph.y_offset);
 
                 if let Some(drawn) = fonts.colour_glyph(glyph.font, glyph.glyph) {
-                    for fill in &drawn.fills {
-                        add_fill(&mut colour, fonts, glyph.font, fill, (size, color), at);
+                    for layer_fill in &drawn.fills {
+                        add_fill(
+                            &mut colour,
+                            fonts,
+                            glyph.font,
+                            layer_fill,
+                            (size, color),
+                            at,
+                        );
                     }
 
                     continue;
@@ -102,13 +110,30 @@ impl GlyphRun {
                     &mut plain,
                     fonts,
                     (glyph.font, glyph.glyph),
-                    (kind, size, color),
+                    (kind, size, fill.clone()),
                     at,
                     |runs| {
                         runs.iter()
-                            .position(|run| run.font == glyph.font && run.color == color)
+                            .position(|run| run.font == glyph.font && run.fill == fill)
                     },
                 );
+            }
+        }
+
+        // When non-solid fills span multiple plain runs (e.g. fallback fonts), share the combined
+        // ink bounds of runs with the same fill so gradients flow continuously across fonts.
+        if plain.len() > 1 {
+            for i in 0..plain.len() {
+                if matches!(plain[i].fill, ShapeStyle::Color(_)) {
+                    continue;
+                }
+                let mut combined = plain[i].bounds;
+                for other in &plain {
+                    if other.fill == plain[i].fill {
+                        combined = combined.union(other.bounds);
+                    }
+                }
+                plain[i].fill_bounds = Some(combined);
             }
         }
 
@@ -223,10 +248,11 @@ fn add_fill(
             // A layer goes on the run before it when it is the same, and after it otherwise: layers
             // of one colour that are not next to each other are not the same run, since what is
             // between them is drawn over the first.
+            let layer_fill = ShapeStyle::Color(layer_color);
             let mut runs: Vec<GlyphRun> = match commands.last() {
                 Some(Command::Glyphs(run))
                     if run.font == font
-                        && run.color == layer_color
+                        && run.fill == layer_fill
                         && run.kind == FieldKind::Single =>
                 {
                     match commands.pop() {
@@ -241,7 +267,7 @@ fn add_fill(
                 &mut runs,
                 fonts,
                 (font, *glyph),
-                (FieldKind::Single, size, layer_color),
+                (FieldKind::Single, size, layer_fill),
                 at,
                 |runs| (!runs.is_empty()).then_some(0),
             );
@@ -312,13 +338,25 @@ fn style_of(paint: &ColourPaint, bounds: &Rect, size: f32, text: Color) -> Optio
     }
 }
 
+/// Representative colour for colour/bitmap glyphs when the text fill is a gradient or backdrop.
+fn fallback_color(fill: &ShapeStyle) -> Color {
+    match fill {
+        ShapeStyle::Color(color) => *color,
+        ShapeStyle::Linear(g) => g.stops.0.first().map_or(Color::WHITE, |s| s.color),
+        ShapeStyle::Radial(g) => g.stops.0.first().map_or(Color::WHITE, |s| s.color),
+        ShapeStyle::Elliptical(g) => g.stops.0.first().map_or(Color::WHITE, |s| s.color),
+        ShapeStyle::Angular(g) => g.stops.0.first().map_or(Color::WHITE, |s| s.color),
+        ShapeStyle::Backdrop(b) => b.tint,
+    }
+}
+
 /// Puts the glyph at `at` on the run that `find` picks, or on a new one: nothing for a glyph with no
 /// outline.
 fn add(
     runs: &mut Vec<GlyphRun>,
     fonts: &FontLibrary,
     (font, glyph): (FontId, u32),
-    (kind, size, color): (FieldKind, f32, Color),
+    (kind, size, fill): (FieldKind, f32, ShapeStyle),
     at: Point,
     find: impl FnOnce(&[GlyphRun]) -> Option<usize>,
 ) {
@@ -334,9 +372,10 @@ fn add(
                 font,
                 kind,
                 size,
-                color,
+                fill,
                 glyphs: Vec::new(),
                 bounds: ink,
+                fill_bounds: None,
             });
 
             runs.len() - 1
@@ -409,9 +448,10 @@ mod tests {
             font,
             kind: FieldKind::Multi,
             size,
-            color: Color::WHITE,
+            fill: ShapeStyle::Color(Color::WHITE),
             glyphs: Vec::new(),
             bounds: Rect::default(),
+            fill_bounds: None,
         });
 
         (run, layout)
@@ -544,7 +584,7 @@ mod tests {
         // The plain letter first, in the text colour; then the face's two layers and the heart's two.
         assert_eq!(runs.len(), 5);
         assert_eq!((runs[0].font, runs[0].kind), (primary, FieldKind::Multi));
-        assert_eq!(runs[0].color, text_colour);
+        assert_eq!(runs[0].fill, ShapeStyle::Color(text_colour));
 
         for run in &runs[1..] {
             assert_eq!((run.font, run.kind), (colour, FieldKind::Single));
@@ -552,12 +592,21 @@ mod tests {
         }
 
         // The layer colours are their own; the opacity of the text is on them.
-        assert_eq!(runs[1].color, Color::new(1.0, 200.0 / 255.0, 0.0, 0.5));
-        assert_eq!(runs[2].color, Color::new(0.0, 0.0, 0.0, 0.5));
-        assert_eq!(runs[3].color, Color::new(1.0, 0.0, 0.0, 0.5));
+        assert_eq!(
+            runs[1].fill,
+            ShapeStyle::Color(Color::new(1.0, 200.0 / 255.0, 0.0, 0.5))
+        );
+        assert_eq!(
+            runs[2].fill,
+            ShapeStyle::Color(Color::new(0.0, 0.0, 0.0, 0.5))
+        );
+        assert_eq!(
+            runs[3].fill,
+            ShapeStyle::Color(Color::new(1.0, 0.0, 0.0, 0.5))
+        );
 
         // A layer in the colour of the text takes it.
-        assert_eq!(runs[4].color, text_colour);
+        assert_eq!(runs[4].fill, ShapeStyle::Color(text_colour));
 
         // Layers of one glyph are where the glyph is.
         assert_eq!(runs[1].glyphs[0].x, runs[2].glyphs[0].x);
@@ -598,7 +647,7 @@ mod tests {
         let text_colour = Color::new(0.2, 0.4, 0.6, 0.5);
         let of_run = Color::new(0.9, 0.1, 0.3, 1.0);
         let looks = [crate::display::RunLook {
-            color: Some(of_run),
+            fill: Some(ShapeStyle::Color(of_run)),
             ..crate::display::RunLook::default()
         }];
         let look = TextLook::with_runs(text_colour, &looks);
@@ -616,11 +665,17 @@ mod tests {
 
         // The face is outside the run: its layers keep their own colours at the opacity of the
         // text.
-        assert_eq!(drawn[1].color, Color::new(1.0, 200.0 / 255.0, 0.0, 0.5));
+        assert_eq!(
+            drawn[1].fill,
+            ShapeStyle::Color(Color::new(1.0, 200.0 / 255.0, 0.0, 0.5))
+        );
         // The heart is in it: its layer in the colour of the text is the colour of the run, and its
         // other layer keeps its own colour at the opacity of the run.
-        assert_eq!(drawn[3].color, Color::new(1.0, 0.0, 0.0, 1.0));
-        assert_eq!(drawn[4].color, of_run);
+        assert_eq!(
+            drawn[3].fill,
+            ShapeStyle::Color(Color::new(1.0, 0.0, 0.0, 1.0))
+        );
+        assert_eq!(drawn[4].fill, ShapeStyle::Color(of_run));
     }
 
     #[test]
@@ -673,8 +728,11 @@ mod tests {
         let Command::Glyphs(alpha) = &commands[0] else {
             panic!("{:?}", commands[0]);
         };
+        let ShapeStyle::Color(alpha_color) = alpha.fill else {
+            panic!("{:?}", alpha.fill);
+        };
 
-        assert!((alpha.color.a - 0.25).abs() < 0.01, "{:?}", alpha.color);
+        assert!((alpha_color.a - 0.25).abs() < 0.01, "{alpha_color:?}");
 
         // The moved square is filled with red, at the size of the text, from the pen.
         let Command::Path(moved) = &commands[1] else {

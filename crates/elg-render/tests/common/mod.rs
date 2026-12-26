@@ -188,9 +188,10 @@ pub fn text(
         font,
         kind: elg_text::FieldKind::Multi,
         size,
-        color,
+        fill: elg_paint::ShapeStyle::Color(color),
         glyphs: Vec::new(),
         bounds: elg_geometry::Rect::default(),
+        fill_bounds: None,
     }))
 }
 

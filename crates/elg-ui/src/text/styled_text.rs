@@ -7,7 +7,6 @@ use crate::events::target::EventBinding;
 use crate::events::{EventHandler, EventResult, PointerEvent, PointerKind, contains};
 use crate::graphics::paint::DisplayList;
 use crate::layout::Layout;
-use crate::styles::theme::ForegroundKey;
 use crate::text::font::{Font, Fonts, FontsKey, Weight};
 use crate::text::run_style::TextRun;
 use crate::text::typography::{
@@ -16,7 +15,7 @@ use crate::text::typography::{
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_geometry::{Point, ProposedSize, Rect, Size};
-use elg_paint::Color;
+use elg_paint::{Color, ShapeStyle};
 use elg_platform::PointerButton;
 use elg_reactive::untrack;
 use elg_render::display::{GlyphRun, RunLook, TextLook, run_backgrounds, run_lines};
@@ -34,7 +33,7 @@ use std::rc::Rc;
 pub struct StyledText {
     runs: Vec<TextRun>,
     font: FontOverrides,
-    foreground: Option<Prop<Color>>,
+    foreground: Option<Prop<ShapeStyle>>,
     style: TextStyleOverrides,
 }
 
@@ -96,9 +95,9 @@ impl StyledText {
         self
     }
 
-    /// The base foreground colour of this styled text.
-    pub fn foreground_style(mut self, color: impl IntoProp<Color>) -> Self {
-        self.foreground = Some(color.into_prop());
+    /// The base foreground fill style (colour, gradient, or backdrop) of this styled text.
+    pub fn foreground_style(mut self, style: impl IntoProp<ShapeStyle>) -> Self {
+        self.foreground = Some(style.into_prop());
 
         self
     }
@@ -188,7 +187,7 @@ struct StyledData {
     /// Where each run is in `text`.
     ranges: Vec<Range<usize>>,
     font: Font,
-    color: Color,
+    fill: ShapeStyle,
     style: TextStyle,
     fonts: Option<Fonts>,
     /// Multi-slot layout cache shared across measure, arrange, and paint width probes.
@@ -214,7 +213,7 @@ impl StyledData {
             text,
             ranges,
             font: Font::default(),
-            color: Color::BLACK,
+            fill: ShapeStyle::Color(Color::BLACK),
             style: TextStyle::default(),
             fonts,
             layouts: LayoutCache::default(),
@@ -392,7 +391,7 @@ impl ElementKind for StyledElement {
         };
         let looks: Vec<RunLook> = data.runs.iter().map(|run| run.style.look()).collect();
         let look = TextLook {
-            color: data.color,
+            fill: data.fill.clone(),
             runs: &looks,
             underline: data.style.underline,
             strikethrough: data.style.strikethrough,
@@ -510,12 +509,12 @@ impl ElementKind for StyledElement {
 }
 
 impl StyledText {
-    fn color_prop(&self) -> Prop<Color> {
-        let own_color = self.foreground.clone();
+    fn fill_prop(&self) -> Prop<ShapeStyle> {
+        let own = self.foreground.clone();
 
-        Prop::from_environment(move |environment: &EnvironmentValues| match &own_color {
-            Some(color) => color.get(environment),
-            None => environment.get::<ForegroundKey>(),
+        Prop::from_environment(move |environment: &EnvironmentValues| match &own {
+            Some(style) => style.get(environment),
+            None => environment.foreground_style(),
         })
     }
 }
@@ -544,6 +543,7 @@ fn runs_paint_differs(old: &[TextRun], new: &[TextRun]) -> bool {
 
     old.iter().zip(new).any(|(a, b)| {
         a.style.color != b.style.color
+            || a.style.fill != b.style.fill
             || a.style.underline != b.style.underline
             || a.style.strikethrough != b.style.strikethrough
             || a.style.background != b.style.background
@@ -638,14 +638,14 @@ impl ViewNode for StyledText {
         context.bind_as(
             id,
             "color",
-            self.color_prop(),
-            |element: &mut StyledElement, color| {
+            self.fill_prop(),
+            |element: &mut StyledElement, fill| {
                 let mut data = element.data.borrow_mut();
 
-                if data.color == color {
+                if data.fill == fill {
                     Change::None
                 } else {
-                    data.color = color;
+                    data.fill = fill;
 
                     Change::Paint
                 }
@@ -799,7 +799,7 @@ impl ViewNode for StyledText {
             );
         }
         if self.foreground != old.foreground {
-            ok &= context.rebind::<StyledElement, Color>(id, "color", self.color_prop());
+            ok &= context.rebind::<StyledElement, ShapeStyle>(id, "color", self.fill_prop());
         }
 
         ok

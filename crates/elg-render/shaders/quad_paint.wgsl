@@ -27,6 +27,7 @@ struct Varyings {
 }
 
 const kRect = 0.0;
+const kGlyph = 1.0;
 const kLinear = 1.0;
 const kRadial = 2.0;
 const kElliptical = 3.0;
@@ -175,6 +176,10 @@ fn fill_color(in: Varyings) -> vec4f {
     return gradient_color(in, pos);
 }
 
+fn median(a: f32, b: f32, c: f32) -> f32 {
+    return max(min(a, b), min(max(a, b), c));
+}
+
 @fragment
 fn fs_main(in: Varyings) -> @location(0) vec4f {
     var color = fill_color(in);
@@ -186,6 +191,13 @@ fn fs_main(in: Varyings) -> @location(0) vec4f {
             let inside_border = clamp(0.5 - (d + border_width), 0.0, 1.0);
             color = mix(in.border_color, color, inside_border);
         }
+        color *= coverage;
+    } else if (in.params.y == kGlyph) {
+        let uv = in.uv / vec2f(textureDimensions(image));
+        let field = textureSampleLevel(image, image_sampler, uv, 0.0);
+        let distance = median(field.r, field.g, field.b) - 0.5;
+        let screen_range = max(in.params.x, 1.0);
+        let coverage = clamp(distance * screen_range + 0.5, 0.0, 1.0);
         color *= coverage;
     } else {
         // Path masks use normalized UVs so a single linear sample averages 2x2 supersampled texels.
