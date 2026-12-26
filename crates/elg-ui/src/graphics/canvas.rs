@@ -172,10 +172,10 @@ impl GraphicsContext {
     }
 
     /// A line along `path`, with the caps, joins and dashes of `style`.
-    pub fn stroke_path(&mut self, path: &Path, color: Color, style: &StrokeStyle) {
+    pub fn stroke_path(&mut self, path: &Path, paint: impl Into<ShapeStyle>, style: &StrokeStyle) {
         let origin = Point::new(self.bounds.x, self.bounds.y);
 
-        if let Some(command) = stroke_command(path, style, color, origin, self.scale) {
+        if let Some(command) = stroke_command(path, style, paint.into(), origin, self.scale) {
             self.push(command);
         }
     }

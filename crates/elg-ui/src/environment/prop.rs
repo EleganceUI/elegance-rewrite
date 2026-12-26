@@ -287,6 +287,36 @@ impl IntoProp<ShapeStyle> for State<Color> {
     }
 }
 
+impl IntoProp<ShapeStyle> for Computed<Color> {
+    fn into_prop(self) -> Prop<ShapeStyle> {
+        Prop::from_fn(move || ShapeStyle::Color(self.get()))
+    }
+}
+
+impl IntoProp<ShapeStyle> for Binding<Color> {
+    fn into_prop(self) -> Prop<ShapeStyle> {
+        Prop::from_fn(move || ShapeStyle::Color(self.get()))
+    }
+}
+
+impl IntoProp<ShapeStyle> for Signal<Color> {
+    fn into_prop(self) -> Prop<ShapeStyle> {
+        Prop::from_fn(move || ShapeStyle::Color(self.get()))
+    }
+}
+
+impl IntoProp<ShapeStyle> for Prop<Color> {
+    fn into_prop(self) -> Prop<ShapeStyle> {
+        match self {
+            Prop::Value(color) => Prop::Value(ShapeStyle::Color(color)),
+            Prop::Reactive(function) => Prop::from_fn(move || ShapeStyle::Color(function())),
+            Prop::FromEnvironment(function) => {
+                Prop::from_environment(move |environment| ShapeStyle::Color(function(environment)))
+            }
+        }
+    }
+}
+
 impl IntoProp<ShapeStyle> for Color {
     fn into_prop(self) -> Prop<ShapeStyle> {
         Prop::Value(ShapeStyle::Color(self))

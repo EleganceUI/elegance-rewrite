@@ -3,9 +3,10 @@
 mod query;
 mod stroke;
 mod svg;
+mod trim;
 
 pub use query::{FillRule, Polyline};
-pub use stroke::{LineCap, LineJoin, StrokeStyle};
+pub use stroke::{LineCap, LineJoin, StrokeAlignment, StrokeStyle};
 
 use crate::Point;
 use elg_core::clamped_cast;

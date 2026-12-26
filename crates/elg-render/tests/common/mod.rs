@@ -60,6 +60,7 @@ pub fn path(
     Command::Path(PathCommand {
         polygons: Arc::new(polygons),
         bounds,
+        paint_bounds: None,
         scale: 1.0,
         offset,
         fill: fill.into(),

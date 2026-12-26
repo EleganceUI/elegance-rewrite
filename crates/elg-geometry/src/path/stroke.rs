@@ -35,6 +35,18 @@ pub enum LineJoin {
     Bevel,
 }
 
+/// Where a stroke sits relative to a path's outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrokeAlignment {
+    /// Centered on the outline: half inside, half outside.
+    #[default]
+    Center,
+    /// Entirely inside a closed outline. Open subpaths fall back to [`Center`](Self::Center).
+    Inside,
+    /// Entirely outside a closed outline. Open subpaths fall back to [`Center`](Self::Center).
+    Outside,
+}
+
 /// The look of a stroked outline.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrokeStyle {
@@ -49,6 +61,11 @@ pub struct StrokeStyle {
     pub dash: Vec<f32>,
     /// How far into the dash pattern the line starts.
     pub dash_phase: f32,
+    /// Where the stroke sits relative to a closed outline.
+    pub alignment: StrokeAlignment,
+    /// Whether the stroke is split into two parallel bands (CSS `double` border): two lines of
+    /// one-third the width separated by a one-third gap.
+    pub double: bool,
 }
 
 impl Default for StrokeStyle {
@@ -60,7 +77,101 @@ impl Default for StrokeStyle {
             miter_limit: 4.0,
             dash: Vec::new(),
             dash_phase: 0.0,
+            alignment: StrokeAlignment::Center,
+            double: false,
         }
+    }
+}
+
+#[eleganceui_macros::dot_helpers]
+impl StrokeStyle {
+    /// A solid stroke of `width` points.
+    pub fn solid(width: f32) -> Self {
+        Self {
+            width,
+            ..Self::default()
+        }
+    }
+
+    /// A dashed stroke of `width` points with drawn segments of `dash` points and skips of `gap`
+    /// points.
+    pub fn dashed(width: f32, dash: f32, gap: f32) -> Self {
+        Self {
+            width,
+            dash: vec![dash.max(0.0), gap.max(0.0)],
+            ..Self::default()
+        }
+    }
+
+    /// A dotted stroke with round caps: circular dots of diameter `width` separated by `gap`
+    /// points of clear space.
+    pub fn dotted(width: f32, gap: f32) -> Self {
+        let spacing = width.max(0.0) + gap.max(0.0);
+        Self {
+            width,
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+            dash: vec![0.0, spacing],
+            ..Self::default()
+        }
+    }
+
+    /// A double stroke (CSS `double` border): two parallel bands of one-third `width` separated by
+    /// a one-third gap.
+    pub fn double(width: f32) -> Self {
+        Self {
+            width,
+            double: true,
+            ..Self::default()
+        }
+    }
+
+    /// Sets the stroke width in points.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Sets the line cap style for open ends and dashes.
+    pub fn cap(mut self, cap: impl Into<LineCap>) -> Self {
+        self.cap = cap.into();
+        self
+    }
+
+    /// Sets the line join style for corners.
+    pub fn join(mut self, join: impl Into<LineJoin>) -> Self {
+        self.join = join.into();
+        self
+    }
+
+    /// Sets the miter limit as a multiple of half the stroke width.
+    pub fn miter_limit(mut self, limit: f32) -> Self {
+        self.miter_limit = limit;
+        self
+    }
+
+    /// Sets the alternating drawn and skipped lengths.
+    pub fn dash(mut self, pattern: impl Into<Vec<f32>>) -> Self {
+        self.dash = pattern.into();
+        self
+    }
+
+    /// Sets how far into the dash pattern the stroke starts.
+    pub fn dash_phase(mut self, phase: f32) -> Self {
+        self.dash_phase = phase;
+        self
+    }
+
+    /// Sets where the stroke sits relative to a closed outline.
+    pub fn alignment(mut self, alignment: impl Into<StrokeAlignment>) -> Self {
+        self.alignment = alignment.into();
+        self
+    }
+
+    /// Enables or disables a CSS-style double stroke.
+    pub fn is_double(mut self, double: bool) -> Self {
+        self.double = double;
+        self
     }
 }
 
@@ -83,10 +194,85 @@ fn offset(at: Point, direction: Vector, by: f32) -> Point {
     Point::new(at.x + direction.0 * by, at.y + direction.1 * by)
 }
 
+fn signed_area(points: &[Point]) -> f64 {
+    if points.len() < 3 {
+        return 0.0;
+    }
+    let origin = points[0];
+    let (ox, oy) = (f64::from(origin.x), f64::from(origin.y));
+    (0..points.len())
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            let (ax, ay) = (f64::from(a.x) - ox, f64::from(a.y) - oy);
+            let (bx, by) = (f64::from(b.x) - ox, f64::from(b.y) - oy);
+            ax * by - bx * ay
+        })
+        .sum()
+}
+
+/// Resolves the `(lo, hi)` ribbon offsets along `perp(dir)` for a stroke of `width` and
+/// `alignment`. `inward` is `Some(+1.0)` when `perp(dir)` points into a closed polygon,
+/// `Some(-1.0)` when it points out, or `None` for open subpaths.
+fn stroke_band(width: f32, alignment: StrokeAlignment, inward: Option<f32>) -> (f32, f32) {
+    match (alignment, inward) {
+        (StrokeAlignment::Inside, Some(sign)) if sign >= 0.0 => (0.0, width),
+        (StrokeAlignment::Inside, Some(_)) => (-width, 0.0),
+        (StrokeAlignment::Outside, Some(sign)) if sign >= 0.0 => (-width, 0.0),
+        (StrokeAlignment::Outside, Some(_)) => (0.0, width),
+        _ => (-width * 0.5, width * 0.5),
+    }
+}
+
+/// Shifts a polyline laterally by `delta` along `perp(dir)` using mitered bisectors.
+fn offset_polyline(points: &[Point], closed: bool, delta: f32, miter_limit: f32) -> Vec<Point> {
+    let n = points.len();
+    if n < 2 || delta == 0.0 {
+        return points.to_vec();
+    }
+    let count = if closed { n } else { n - 1 };
+    let directions: Vec<Vector> = (0..count)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            normalized((b.x - a.x, b.y - a.y))
+        })
+        .collect();
+    let max_scale = miter_limit.max(1.0);
+    let corner = |at: Point, incoming: Vector, outgoing: Vector| {
+        let n_in = perp(incoming);
+        let n_out = perp(outgoing);
+        let dot = incoming.0 * outgoing.0 + incoming.1 * outgoing.1;
+        let cos_half = ((1.0 + dot) * 0.5).max(0.0).sqrt();
+        if cos_half > 1e-4 {
+            let bisector = normalized((n_in.0 + n_out.0, n_in.1 + n_out.1));
+            let scale = (1.0 / cos_half).min(max_scale);
+            offset(at, bisector, delta * scale)
+        } else {
+            offset(at, n_in, delta)
+        }
+    };
+
+    let mut shifted = Vec::with_capacity(n);
+    if closed {
+        for i in 0..n {
+            shifted.push(corner(
+                points[i],
+                directions[(i + count - 1) % count],
+                directions[i],
+            ));
+        }
+    } else {
+        shifted.push(offset(points[0], perp(directions[0]), delta));
+        for i in 1..n - 1 {
+            shifted.push(corner(points[i], directions[i - 1], directions[i]));
+        }
+        shifted.push(offset(points[n - 1], perp(directions[count - 1]), delta));
+    }
+    shifted
+}
+
 struct Stroker<'a> {
     out: Path,
     style: &'a StrokeStyle,
-    half: f32,
     tolerance: f32,
 }
 
@@ -97,16 +283,7 @@ impl Stroker<'_> {
         }
         // Compute signed area in f64 relative to points[0] so coordinates far from the origin do
         // not suffer catastrophic f32 cancellation and reverse winding.
-        let origin = points[0];
-        let (ox, oy) = (f64::from(origin.x), f64::from(origin.y));
-        let area: f64 = (0..points.len())
-            .map(|i| {
-                let (a, b) = (points[i], points[(i + 1) % points.len()]);
-                let (ax, ay) = (f64::from(a.x) - ox, f64::from(a.y) - oy);
-                let (bx, by) = (f64::from(b.x) - ox, f64::from(b.y) - oy);
-                ax * by - bx * ay
-            })
-            .sum();
+        let area = signed_area(points);
         if area < 0.0 {
             self.out.move_to(points[0]);
             for &point in &points[1..] {
@@ -124,8 +301,11 @@ impl Stroker<'_> {
         self.out.close();
     }
 
-    fn disc(&mut self, center: Point) {
-        let radius = f64::from(self.half);
+    fn disc_at(&mut self, center: Point, radius: f32) {
+        let radius = f64::from(radius);
+        if !(radius > 0.0 && radius.is_finite()) {
+            return;
+        }
         let angle = (1.0 - f64::from(self.tolerance) / radius.max(1e-3))
             .max(-1.0)
             .acos();
@@ -142,43 +322,83 @@ impl Stroker<'_> {
         self.polygon(&points);
     }
 
-    fn cap(&mut self, at: Point, direction: Vector) {
+    fn round_join(&mut self, at: Point, n_in: Vector, n_out: Vector, radius: f32, dot: f32) {
+        let r = f64::from(radius);
+        if !(r > 0.0 && r.is_finite()) {
+            return;
+        }
+        let start = f64::from(n_in.1).atan2(f64::from(n_in.0));
+        let cross_n =
+            f64::from(n_in.0) * f64::from(n_out.1) - f64::from(n_in.1) * f64::from(n_out.0);
+        let dot_n = f64::from(n_in.0) * f64::from(n_out.0) + f64::from(n_in.1) * f64::from(n_out.1);
+        let mut sweep = cross_n.atan2(dot_n);
+        if sweep.abs() < 1e-6 && dot < 0.0 {
+            sweep = PI;
+        }
+        let step_angle = (1.0 - f64::from(self.tolerance) / r.max(1e-3))
+            .max(-1.0)
+            .acos()
+            .max(1e-3);
+        let steps: i32 = clamped_cast((sweep.abs() / step_angle).ceil(), 2, 128);
+        let mut pts = Vec::with_capacity(steps as usize + 2);
+        pts.push(at);
+        for i in 0..=steps {
+            let angle = start + sweep * f64::from(i) / f64::from(steps);
+            pts.push(Point::new(
+                at.x + (r * angle.cos()) as f32,
+                at.y + (r * angle.sin()) as f32,
+            ));
+        }
+        self.polygon(&pts);
+    }
+
+    fn cap(&mut self, at: Point, outward: Vector, seg_side: Vector, lo: f32, hi: f32) {
+        let half = (hi - lo) * 0.5;
+        let mid = (lo + hi) * 0.5;
         match self.style.cap {
             LineCap::Butt => {}
-            LineCap::Round => self.disc(at),
+            LineCap::Round => self.disc_at(offset(at, seg_side, mid), half),
             LineCap::Square => {
-                let side = perp(direction);
-                let ahead = offset(at, direction, self.half);
+                let ahead = offset(at, outward, half);
                 let quad = [
-                    offset(at, side, self.half),
-                    offset(ahead, side, self.half),
-                    offset(ahead, side, -self.half),
-                    offset(at, side, -self.half),
+                    offset(at, seg_side, hi),
+                    offset(ahead, seg_side, hi),
+                    offset(ahead, seg_side, lo),
+                    offset(at, seg_side, lo),
                 ];
                 self.polygon(&quad);
             }
         }
     }
 
-    fn join(&mut self, at: Point, incoming: Vector, outgoing: Vector) {
+    fn join(&mut self, at: Point, incoming: Vector, outgoing: Vector, lo: f32, hi: f32) {
         let cross = incoming.0 * outgoing.1 - incoming.1 * outgoing.0;
         let dot = incoming.0 * outgoing.0 + incoming.1 * outgoing.1;
         if cross.abs() < 1e-6 && dot > 0.0 {
             return;
         }
-        if self.style.join == LineJoin::Round {
-            self.disc(at);
+        let side = if cross > 0.0 { -1.0 } else { 1.0 };
+        let reach = if side > 0.0 {
+            hi.max(0.0)
+        } else {
+            (-lo).max(0.0)
+        };
+        if reach <= 0.0 {
             return;
         }
-        let side = if cross > 0.0 { -1.0 } else { 1.0 };
-        let a = offset(at, perp(incoming), self.half * side);
-        let b = offset(at, perp(outgoing), self.half * side);
+        let n_in = (perp(incoming).0 * side, perp(incoming).1 * side);
+        let n_out = (perp(outgoing).0 * side, perp(outgoing).1 * side);
+        if self.style.join == LineJoin::Round {
+            self.round_join(at, n_in, n_out, reach, dot);
+            return;
+        }
+        let a = offset(at, n_in, reach);
+        let b = offset(at, n_out, reach);
         if self.style.join == LineJoin::Miter {
             let cos_half = ((1.0 + dot) / 2.0).max(0.0).sqrt();
             if cos_half > 1e-4 && 1.0 / cos_half <= self.style.miter_limit {
-                let (px, py) = (perp(incoming), perp(outgoing));
-                let bisector = normalized((px.0 + py.0, px.1 + py.1));
-                let tip = offset(at, bisector, self.half / cos_half * side);
+                let bisector = normalized((n_in.0 + n_out.0, n_in.1 + n_out.1));
+                let tip = offset(at, bisector, reach / cos_half);
                 self.polygon(&[at, a, tip, b]);
                 return;
             }
@@ -186,19 +406,19 @@ impl Stroker<'_> {
         self.polygon(&[at, a, b]);
     }
 
-    fn polyline(&mut self, points: &[Point], closed: bool) {
+    fn polyline(&mut self, points: &[Point], closed: bool, lo: f32, hi: f32) {
         let n = points.len();
+        let half = (hi - lo) * 0.5;
         if n == 1 {
             let at = points[0];
             match self.style.cap {
-                LineCap::Round => self.disc(at),
+                LineCap::Round => self.disc_at(at, half),
                 LineCap::Square => {
-                    let h = self.half;
                     self.polygon(&[
-                        Point::new(at.x - h, at.y - h),
-                        Point::new(at.x + h, at.y - h),
-                        Point::new(at.x + h, at.y + h),
-                        Point::new(at.x - h, at.y + h),
+                        Point::new(at.x - half, at.y - half),
+                        Point::new(at.x + half, at.y - half),
+                        Point::new(at.x + half, at.y + half),
+                        Point::new(at.x - half, at.y + half),
                     ]);
                 }
                 LineCap::Butt => {}
@@ -215,12 +435,11 @@ impl Stroker<'_> {
         for (i, &direction) in directions.iter().enumerate() {
             let (a, b) = (points[i], points[(i + 1) % n]);
             let side = perp(direction);
-            let (h, l) = (self.half, -self.half);
             self.polygon(&[
-                offset(a, side, h),
-                offset(b, side, h),
-                offset(b, side, l),
-                offset(a, side, l),
+                offset(a, side, hi),
+                offset(b, side, hi),
+                offset(b, side, lo),
+                offset(a, side, lo),
             ]);
         }
         if closed {
@@ -229,19 +448,18 @@ impl Stroker<'_> {
                     points[i],
                     directions[(i + count - 1) % count],
                     directions[i],
+                    lo,
+                    hi,
                 );
             }
         } else {
             for i in 1..n - 1 {
-                self.join(points[i], directions[i - 1], directions[i]);
+                self.join(points[i], directions[i - 1], directions[i], lo, hi);
             }
-            let front = normalized((points[0].x - points[1].x, points[0].y - points[1].y));
-            let back = normalized((
-                points[n - 1].x - points[n - 2].x,
-                points[n - 1].y - points[n - 2].y,
-            ));
-            self.cap(points[0], front);
-            self.cap(points[n - 1], back);
+            let front = (-directions[0].0, -directions[0].1);
+            let back = directions[count - 1];
+            self.cap(points[0], front, perp(directions[0]), lo, hi);
+            self.cap(points[n - 1], back, perp(directions[count - 1]), lo, hi);
         }
     }
 }
@@ -368,7 +586,6 @@ impl Path {
         let mut stroker = Stroker {
             out: Path::new(),
             style,
-            half: style.width / 2.0,
             tolerance,
         };
         if !(style.width > 0.0 && style.width.is_finite()) {
@@ -379,11 +596,34 @@ impl Path {
             if line.points.is_empty() {
                 continue;
             }
-            if style.dash.is_empty() {
-                stroker.polyline(&line.points, line.closed && line.points.len() > 2);
+            let closed = line.closed && line.points.len() > 2;
+            let inward = closed.then(|| {
+                if signed_area(&line.points) >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            });
+            let (lo, hi) = stroke_band(style.width, style.alignment, inward);
+
+            if style.double {
+                let band = style.width / 3.0;
+                let half_band = band * 0.5;
+                for center in [lo + half_band, hi - half_band] {
+                    let shifted = offset_polyline(&line.points, closed, center, style.miter_limit);
+                    if style.dash.is_empty() {
+                        stroker.polyline(&shifted, closed, -half_band, half_band);
+                    } else {
+                        for piece in dashed(&shifted, closed, style, &mut dash_budget) {
+                            stroker.polyline(&piece, false, -half_band, half_band);
+                        }
+                    }
+                }
+            } else if style.dash.is_empty() {
+                stroker.polyline(&line.points, closed, lo, hi);
             } else {
                 for piece in dashed(&line.points, line.closed, style, &mut dash_budget) {
-                    stroker.polyline(&piece, false);
+                    stroker.polyline(&piece, false, lo, hi);
                 }
             }
         }
@@ -562,5 +802,100 @@ mod tests {
         assert!(stroke.contains(p(50_010.0, 50_000.0), FillRule::NonZero));
 
         assert!(line(10.0).stroked(&style(f32::INFINITY), 0.25).is_empty());
+    }
+
+    #[test]
+    fn stroke_alignment_keeps_inside_and_outside_strokes_on_their_side_of_closed_paths() {
+        let mut cw = Path::new();
+        cw.add_rect(Rect::new(0.0, 0.0, 20.0, 20.0));
+
+        // Counter-clockwise version of the same square.
+        let mut ccw = Path::new();
+        ccw.move_to(p(0.0, 0.0))
+            .line_to(p(0.0, 20.0))
+            .line_to(p(20.0, 20.0))
+            .line_to(p(20.0, 0.0))
+            .close();
+
+        for square in [&cw, &ccw] {
+            let inside = square.stroked(
+                &StrokeStyle::solid(4.0).alignment(StrokeAlignment::Inside),
+                0.25,
+            );
+            assert_eq!(inside.bounds(), Rect::new(0.0, 0.0, 20.0, 20.0));
+            assert!(inside.contains(p(2.0, 10.0), FillRule::NonZero));
+            assert!(!inside.contains(p(-0.5, 10.0), FillRule::NonZero));
+            assert!(!inside.contains(p(10.0, 10.0), FillRule::NonZero));
+
+            let outside = square.stroked(
+                &StrokeStyle::solid(4.0).alignment(StrokeAlignment::Outside),
+                0.25,
+            );
+            assert_eq!(outside.bounds(), Rect::new(-4.0, -4.0, 28.0, 28.0));
+            assert!(outside.contains(p(-2.0, 10.0), FillRule::NonZero));
+            assert!(outside.contains(p(-2.0, -2.0), FillRule::NonZero));
+            assert!(!outside.contains(p(1.0, 10.0), FillRule::NonZero));
+            assert!(!outside.contains(p(10.0, 10.0), FillRule::NonZero));
+
+            // Round joins on outside alignment do not poke into the interior.
+            let outside_round = square.stroked(
+                &StrokeStyle::solid(4.0)
+                    .alignment(StrokeAlignment::Outside)
+                    .join(LineJoin::Round),
+                0.1,
+            );
+            assert!(!outside_round.contains(p(0.5, 0.5), FillRule::NonZero));
+            assert!(outside_round.contains(p(-1.5, -1.5), FillRule::NonZero));
+        }
+
+        // Open paths fall back to centered stroking even when Inside or Outside is requested.
+        let open_in = line(10.0).stroked(
+            &StrokeStyle::solid(4.0).alignment(StrokeAlignment::Inside),
+            0.25,
+        );
+        assert_eq!(open_in.bounds(), Rect::new(0.0, -2.0, 10.0, 4.0));
+    }
+
+    #[test]
+    fn stroke_style_presets_build_dashed_dotted_and_double_strokes() {
+        // Dotted: 4px circular dots with 4px clear space -> centers at 0, 8, 16.
+        let dotted = line(16.0).stroked(&StrokeStyle::dotted(4.0, 4.0), 0.05);
+        assert!(dotted.contains(p(0.0, 0.0), FillRule::NonZero));
+        assert!(!dotted.contains(p(4.0, 0.0), FillRule::NonZero));
+        assert!(dotted.contains(p(8.0, 0.0), FillRule::NonZero));
+        assert!(!dotted.contains(p(12.0, 0.0), FillRule::NonZero));
+        assert!(dotted.contains(p(16.0, 0.0), FillRule::NonZero));
+
+        // Dashed builder.
+        let dashed = line(20.0).stroked(&StrokeStyle::dashed(2.0, 6.0, 4.0), 0.25);
+        assert!(dashed.contains(p(3.0, 0.0), FillRule::NonZero));
+        assert!(!dashed.contains(p(8.0, 0.0), FillRule::NonZero));
+        assert!(dashed.contains(p(13.0, 0.0), FillRule::NonZero));
+
+        // Double stroke of width 6 on a closed square with Inside alignment: bands at [0, 2] and [4, 6].
+        let mut square = Path::new();
+        square.add_rect(Rect::new(0.0, 0.0, 40.0, 40.0));
+        let double_in = square.stroked(
+            &StrokeStyle::double(6.0).alignment(StrokeAlignment::Inside),
+            0.25,
+        );
+        let bounds = double_in.bounds();
+        assert!(
+            bounds.x.abs() < 1e-4
+                && bounds.y.abs() < 1e-4
+                && (bounds.width - 40.0).abs() < 1e-4
+                && (bounds.height - 40.0).abs() < 1e-4,
+            "{bounds:?}"
+        );
+        assert!(double_in.contains(p(20.0, 1.0), FillRule::NonZero));
+        assert!(!double_in.contains(p(20.0, 3.0), FillRule::NonZero));
+        assert!(double_in.contains(p(20.0, 5.0), FillRule::NonZero));
+        assert!(!double_in.contains(p(20.0, 20.0), FillRule::NonZero));
+
+        // Double stroke on an open line leaves a clean gap in the middle.
+        let double_line = line(20.0).stroked(&StrokeStyle::double(6.0), 0.25);
+        assert!(double_line.contains(p(10.0, -2.0), FillRule::NonZero));
+        assert!(!double_line.contains(p(10.0, 0.0), FillRule::NonZero));
+        assert!(double_line.contains(p(10.0, 2.0), FillRule::NonZero));
     }
 }

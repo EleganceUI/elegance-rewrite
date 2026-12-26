@@ -425,7 +425,16 @@ impl Builder<'_> {
         // Normalized UVs let hardware bilinear sampling average 2x2 supersampled masks (16x AA)
         // or sample 1x masks at exact texel centers with no extra pass.
         quad.shape = [0.0, 0.0, 1.0, 1.0];
-        let Some(mut quad) = self.fill(quad, &c.fill, shape) else {
+        let paint_rect = match c.paint_bounds {
+            Some(pb) => Rect::new(
+                offset.x + pb.x * scale,
+                offset.y + pb.y * scale,
+                pb.width * scale,
+                pb.height * scale,
+            ),
+            None => shape,
+        };
+        let Some(mut quad) = self.fill(quad, &c.fill, paint_rect) else {
             self.current.unsupported += 1;
             return;
         };

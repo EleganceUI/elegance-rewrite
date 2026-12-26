@@ -19,12 +19,13 @@ use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_animation::Animated;
 use elg_core::seconds_now;
-use elg_geometry::{CornerRadii, LineCap, Path, Point, ProposedSize, Rect, Size, StrokeStyle};
+use elg_geometry::{
+    CornerRadii, LineCap, LineJoin, Path, Point, ProposedSize, Rect, Size, StrokeStyle, Transform2D,
+};
 use elg_paint::{Color, ShapeStyle};
 use elg_reactive::{State, untrack};
 use elg_render::display::{Clip, Command, RectCommand};
 use std::cell::RefCell;
-use std::f32::consts::TAU;
 use std::rc::Rc;
 
 /// How long the ring that shows activity takes to turn once, in seconds.
@@ -534,22 +535,28 @@ impl IndicatorElement {
         let radius = ((frame.width.min(frame.height) - line) / 2.0).max(0.0);
         let center = Point::new(frame.width / 2.0, frame.height / 2.0);
         let origin = Point::new(frame.x, frame.y);
-        let track = StrokeStyle {
-            width: line,
-            ..StrokeStyle::default()
-        };
-        let stroke = StrokeStyle {
-            width: line,
-            cap: LineCap::Round,
-            ..StrokeStyle::default()
-        };
+        let track = StrokeStyle::solid(line);
+        let stroke = StrokeStyle::solid(line)
+            .cap(LineCap::Round)
+            .join(LineJoin::Round);
 
         let mut circle = Path::new();
+        let box_rect = Rect::new(
+            center.x - radius,
+            center.y - radius,
+            2.0 * radius,
+            2.0 * radius,
+        );
 
-        circle.add_circle(center, radius);
+        // `add_rounded_rect` with radius = half side starts at 12 o'clock and runs clockwise.
+        circle.add_rounded_rect(box_rect, radius);
 
         list.commands.extend(stroke_command(
-            &circle, &track, self.track, origin, list.scale,
+            &circle,
+            &track,
+            ShapeStyle::Color(self.track),
+            origin,
+            list.scale,
         ));
 
         // In turns, clockwise from the top.
@@ -562,26 +569,22 @@ impl IndicatorElement {
             return;
         }
 
-        let steps = ((sweep * 64.0).ceil() as usize).clamp(2, 64);
-        let mut arc = Path::new();
+        let mut arc = circle.trimmed(0.0, sweep);
 
-        for step in 0..=steps {
-            let turn = start + sweep * step as f32 / steps as f32;
-            let angle = (turn - 0.25) * TAU;
-            let point = Point::new(
-                center.x + radius * angle.cos(),
-                center.y + radius * angle.sin(),
-            );
-
-            if step == 0 {
-                arc.move_to(point);
-            } else {
-                arc.line_to(point);
-            }
+        if start != 0.0 {
+            let rotate = Transform2D::translation(-center.x, -center.y)
+                .then(Transform2D::rotation(start * 360.0))
+                .then(Transform2D::translation(center.x, center.y));
+            arc = arc.transform(rotate);
         }
 
-        list.commands
-            .extend(stroke_command(&arc, &stroke, self.fill, origin, list.scale));
+        list.commands.extend(stroke_command(
+            &arc,
+            &stroke,
+            ShapeStyle::Color(self.fill),
+            origin,
+            list.scale,
+        ));
     }
 }
 
