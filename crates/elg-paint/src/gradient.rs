@@ -1,8 +1,39 @@
 //! Gradients and the paint a shape can be filled with.
 
-use crate::{Color, linear_to_srgb, srgb_to_linear};
+use crate::color::mix_linear_premultiplied_in;
+use crate::{Color, ColorSpace, linear_to_srgb};
 use elg_animation::Interpolate;
 use elg_geometry::Point;
+
+/// How a gradient maps positions outside the 0 to 1 stop range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpreadMode {
+    /// Extends the first and last stop colours past the ends.
+    #[default]
+    Pad,
+    /// Repeats the 0 to 1 gradient pattern.
+    Repeat,
+    /// Mirrors the 0 to 1 gradient pattern back and forth.
+    Reflect,
+}
+
+impl SpreadMode {
+    /// Maps an unclamped gradient position into `0.0..=1.0` according to this spread mode.
+    pub fn apply(self, t: f32) -> f32 {
+        if !t.is_finite() {
+            return 0.0;
+        }
+
+        match self {
+            Self::Pad => t.clamp(0.0, 1.0),
+            Self::Repeat => (t - t.floor()).clamp(0.0, 1.0),
+            Self::Reflect => {
+                let m = t - (t * 0.5).floor() * 2.0;
+                (1.0 - (m - 1.0).abs()).clamp(0.0, 1.0)
+            }
+        }
+    }
+}
 
 /// A position relative to the bounds of the shape being filled: `(0, 0)` is the top-leading
 /// corner and `(1, 1)` the bottom-trailing one.
@@ -119,13 +150,25 @@ impl Stops {
     /// premultiplied sRGB, which is how CSS gradients behave. `t` outside 0 to 1 gives the end
     /// colours; no stops give transparent.
     pub fn linear_premultiplied_at(&self, t: f32) -> [f32; 4] {
+        self.linear_premultiplied_at_in(t, SpreadMode::Pad, ColorSpace::Srgb)
+    }
+
+    /// The colour at `t` as `[r, g, b, a]` in linear light, premultiplied, after applying `spread`
+    /// and interpolating between adjacent stops in `space`.
+    pub fn linear_premultiplied_at_in(
+        &self,
+        t: f32,
+        spread: SpreadMode,
+        space: ColorSpace,
+    ) -> [f32; 4] {
         let stops = self.sorted();
-        let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
-        let premultiplied = match stops.as_slice() {
+        let t = spread.apply(t);
+
+        match stops.as_slice() {
             [] => [0.0; 4],
-            [only] => only.color.premultiplied_srgb(),
-            [first, ..] if t <= first.location => first.color.premultiplied_srgb(),
-            [.., last] if t >= last.location => last.color.premultiplied_srgb(),
+            [only] => only.color.to_linear_premultiplied(),
+            [first, ..] if t <= first.location => first.color.to_linear_premultiplied(),
+            [.., last] if t >= last.location => last.color.to_linear_premultiplied(),
             _ => {
                 let upper = stops
                     .iter()
@@ -142,25 +185,11 @@ impl Stops {
                 } else {
                     1.0
                 };
-                let (pa, pb) = (a.color.premultiplied_srgb(), b.color.premultiplied_srgb());
-                std::array::from_fn(|i| pa[i] + (pb[i] - pa[i]) * k)
-            }
-        };
-        to_linear_premultiplied(premultiplied)
-    }
-}
 
-fn to_linear_premultiplied([r, g, b, a]: [f32; 4]) -> [f32; 4] {
-    if !(a > 0.0 && a.is_finite()) {
-        return [0.0; 4];
+                mix_linear_premultiplied_in(a.color, b.color, k, space)
+            }
+        }
     }
-    let a = a.min(1.0);
-    [
-        srgb_to_linear(r / a) * a,
-        srgb_to_linear(g / a) * a,
-        srgb_to_linear(b / a) * a,
-        a,
-    ]
 }
 
 /// Converts a linear premultiplied colour back to straight sRGB. Used by tests and the CPU
@@ -178,6 +207,26 @@ pub fn linear_premultiplied_to_srgb([r, g, b, a]: [f32; 4]) -> Color {
     )
 }
 
+/// Start and end unit points for a CSS linear gradient angle in degrees: `0` is bottom-to-top,
+/// `90` is left-to-right, `180` is top-to-bottom, and `270` is right-to-left, sized by the
+/// corner-projected gradient line in unit space.
+fn angle_endpoints(degrees: f32) -> (UnitPoint, UnitPoint) {
+    let rad = if degrees.is_finite() {
+        degrees.to_radians()
+    } else {
+        0.0
+    };
+    let (sin, cos) = rad.sin_cos();
+    let dx = sin;
+    let dy = -cos;
+    let half_length = 0.5 * (sin.abs() + cos.abs());
+
+    (
+        UnitPoint::new(0.5 - half_length * dx, 0.5 - half_length * dy),
+        UnitPoint::new(0.5 + half_length * dx, 0.5 + half_length * dy),
+    )
+}
+
 /// Colours that change along a line between two points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinearGradient {
@@ -187,6 +236,10 @@ pub struct LinearGradient {
     pub start: UnitPoint,
     /// Where location 1 is.
     pub end: UnitPoint,
+    /// How positions outside 0 to 1 are mapped.
+    pub spread: SpreadMode,
+    /// Colour space used to blend adjacent stops.
+    pub color_space: ColorSpace,
 }
 
 impl LinearGradient {
@@ -196,7 +249,17 @@ impl LinearGradient {
             stops: stops.into(),
             start,
             end,
+            spread: SpreadMode::Pad,
+            color_space: ColorSpace::Srgb,
         }
+    }
+
+    /// A gradient of `stops` oriented by CSS `degrees`: `0` runs bottom-to-top, `90` left-to-right,
+    /// `180` top-to-bottom, and `270` right-to-left, with endpoints projected to the unit corners.
+    pub fn angle(degrees: f32, stops: impl Into<Stops>) -> Self {
+        let (start, end) = angle_endpoints(degrees);
+
+        Self::new(stops, start, end)
     }
 
     /// Evenly spaced colours, from the top to the bottom.
@@ -208,6 +271,29 @@ impl LinearGradient {
     pub fn from_to(mut self, start: impl Into<UnitPoint>, end: impl Into<UnitPoint>) -> Self {
         self.start = start.into();
         self.end = end.into();
+
+        self
+    }
+
+    /// The same gradient oriented by CSS `degrees`.
+    pub fn with_angle(mut self, degrees: f32) -> Self {
+        let (start, end) = angle_endpoints(degrees);
+        self.start = start;
+        self.end = end;
+
+        self
+    }
+
+    /// The same gradient with `spread` outside 0 to 1.
+    pub fn spread(mut self, spread: impl Into<SpreadMode>) -> Self {
+        self.spread = spread.into();
+
+        self
+    }
+
+    /// The same gradient blending stops in `color_space`.
+    pub fn color_space(mut self, color_space: impl Into<ColorSpace>) -> Self {
+        self.color_space = color_space.into();
 
         self
     }
@@ -224,6 +310,10 @@ pub struct RadialGradient {
     pub start_radius: f32,
     /// The distance at location 1, in points.
     pub end_radius: f32,
+    /// How positions outside 0 to 1 are mapped.
+    pub spread: SpreadMode,
+    /// Colour space used to blend adjacent stops.
+    pub color_space: ColorSpace,
 }
 
 impl RadialGradient {
@@ -239,12 +329,28 @@ impl RadialGradient {
             center,
             start_radius,
             end_radius,
+            spread: SpreadMode::Pad,
+            color_space: ColorSpace::Srgb,
         }
     }
 
     /// Evenly spaced colours from the centre out to 100 points.
     pub fn colors(colors: impl IntoIterator<Item = Color>) -> Self {
         Self::new(Stops::of(colors), UnitPoint::CENTER, 0.0, 100.0)
+    }
+
+    /// The same gradient with `spread` outside 0 to 1.
+    pub fn spread(mut self, spread: impl Into<SpreadMode>) -> Self {
+        self.spread = spread.into();
+
+        self
+    }
+
+    /// The same gradient blending stops in `color_space`.
+    pub fn color_space(mut self, color_space: impl Into<ColorSpace>) -> Self {
+        self.color_space = color_space.into();
+
+        self
     }
 }
 
@@ -260,6 +366,10 @@ pub struct EllipticalGradient {
     pub start_radius: f32,
     /// The distance at location 1, as a fraction of the size.
     pub end_radius: f32,
+    /// How positions outside 0 to 1 are mapped.
+    pub spread: SpreadMode,
+    /// Colour space used to blend adjacent stops.
+    pub color_space: ColorSpace,
 }
 
 impl EllipticalGradient {
@@ -276,12 +386,28 @@ impl EllipticalGradient {
             center,
             start_radius,
             end_radius,
+            spread: SpreadMode::Pad,
+            color_space: ColorSpace::Srgb,
         }
     }
 
     /// Evenly spaced colours from the centre out to the edges.
     pub fn colors(colors: impl IntoIterator<Item = Color>) -> Self {
         Self::new(Stops::of(colors), UnitPoint::CENTER, 0.0, 0.5)
+    }
+
+    /// The same gradient with `spread` outside 0 to 1.
+    pub fn spread(mut self, spread: impl Into<SpreadMode>) -> Self {
+        self.spread = spread.into();
+
+        self
+    }
+
+    /// The same gradient blending stops in `color_space`.
+    pub fn color_space(mut self, color_space: impl Into<ColorSpace>) -> Self {
+        self.color_space = color_space.into();
+
+        self
     }
 }
 
@@ -296,6 +422,10 @@ pub struct AngularGradient {
     pub start_angle: f32,
     /// The angle at location 1, in degrees.
     pub end_angle: f32,
+    /// How positions outside 0 to 1 are mapped.
+    pub spread: SpreadMode,
+    /// Colour space used to blend adjacent stops.
+    pub color_space: ColorSpace,
 }
 
 impl AngularGradient {
@@ -311,6 +441,8 @@ impl AngularGradient {
             center,
             start_angle,
             end_angle,
+            spread: SpreadMode::Pad,
+            color_space: ColorSpace::Srgb,
         }
     }
 
@@ -323,6 +455,20 @@ impl AngularGradient {
     pub fn angles(mut self, start: f32, end: f32) -> Self {
         self.start_angle = start;
         self.end_angle = end;
+
+        self
+    }
+
+    /// The same gradient with `spread` outside 0 to 1.
+    pub fn spread(mut self, spread: impl Into<SpreadMode>) -> Self {
+        self.spread = spread.into();
+
+        self
+    }
+
+    /// The same gradient blending stops in `color_space`.
+    pub fn color_space(mut self, color_space: impl Into<ColorSpace>) -> Self {
+        self.color_space = color_space.into();
 
         self
     }
@@ -405,6 +551,7 @@ impl Interpolate for ShapeStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::srgb_to_linear;
 
     #[test]
     fn a_gradient_of_colours_has_them_evenly_spaced_with_the_defaults_of_its_kind() {
@@ -569,5 +716,80 @@ mod tests {
             linear_premultiplied_to_srgb([1.0, 0.0, 0.0, f32::NAN]),
             Color::CLEAR
         );
+    }
+
+    #[test]
+    fn linear_gradient_angle_follows_css_cardinal_and_corner_projected_semantics() {
+        let near_pt =
+            |a: UnitPoint, b: UnitPoint| (a.x - b.x).abs() < 1e-5 && (a.y - b.y).abs() < 1e-5;
+        let stops = Stops::evenly(&[Color::BLACK, Color::WHITE]);
+
+        let up = LinearGradient::angle(0.0, stops.clone());
+        assert!(near_pt(up.start, UnitPoint::BOTTOM) && near_pt(up.end, UnitPoint::TOP));
+
+        let right = LinearGradient::angle(90.0, stops.clone());
+        assert!(
+            near_pt(right.start, UnitPoint::LEADING) && near_pt(right.end, UnitPoint::TRAILING)
+        );
+
+        let down = LinearGradient::angle(180.0, stops.clone());
+        assert!(near_pt(down.start, UnitPoint::TOP) && near_pt(down.end, UnitPoint::BOTTOM));
+
+        let left = LinearGradient::angle(270.0, stops.clone());
+        assert!(near_pt(left.start, UnitPoint::TRAILING) && near_pt(left.end, UnitPoint::LEADING));
+
+        let diag = LinearGradient::angle(45.0, stops.clone());
+        assert!(
+            near_pt(diag.start, UnitPoint::BOTTOM_LEADING)
+                && near_pt(diag.end, UnitPoint::TOP_TRAILING)
+        );
+
+        // At 30 degrees, the top-right corner (1, 0) projects onto location 1.0 and bottom-left (0, 1) onto 0.0.
+        let tilted = LinearGradient::angle(30.0, stops);
+        let dir_x = tilted.end.x - tilted.start.x;
+        let dir_y = tilted.end.y - tilted.start.y;
+        let len_sq = dir_x * dir_x + dir_y * dir_y;
+        let proj =
+            |x: f32, y: f32| ((x - tilted.start.x) * dir_x + (y - tilted.start.y) * dir_y) / len_sq;
+        assert!((proj(0.0, 1.0) - 0.0).abs() < 1e-5);
+        assert!((proj(1.0, 0.0) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn spread_modes_and_perceptual_stop_sampling_behave_as_expected() {
+        assert!((SpreadMode::Pad.apply(-0.25) - 0.0).abs() < 1e-6);
+        assert!((SpreadMode::Pad.apply(1.5) - 1.0).abs() < 1e-6);
+
+        assert!((SpreadMode::Repeat.apply(1.25) - 0.25).abs() < 1e-6);
+        assert!((SpreadMode::Repeat.apply(-0.25) - 0.75).abs() < 1e-6);
+
+        assert!((SpreadMode::Reflect.apply(0.3) - 0.3).abs() < 1e-6);
+        assert!((SpreadMode::Reflect.apply(1.3) - 0.7).abs() < 1e-6);
+        assert!((SpreadMode::Reflect.apply(-0.3) - 0.3).abs() < 1e-6);
+
+        let blue_yellow = Stops::evenly(&[Color::rgb(0.0, 0.0, 1.0), Color::rgb(1.0, 1.0, 0.0)]);
+        let srgb_mid = linear_premultiplied_to_srgb(blue_yellow.linear_premultiplied_at_in(
+            0.5,
+            SpreadMode::Pad,
+            ColorSpace::Srgb,
+        ));
+        let oklch_mid = linear_premultiplied_to_srgb(blue_yellow.linear_premultiplied_at_in(
+            0.5,
+            SpreadMode::Pad,
+            ColorSpace::Oklch,
+        ));
+        assert!(oklch_mid.g > srgb_mid.g + 0.2);
+
+        let repeated = linear_premultiplied_to_srgb(blue_yellow.linear_premultiplied_at_in(
+            1.25,
+            SpreadMode::Repeat,
+            ColorSpace::Srgb,
+        ));
+        let direct = linear_premultiplied_to_srgb(blue_yellow.linear_premultiplied_at_in(
+            0.25,
+            SpreadMode::Pad,
+            ColorSpace::Srgb,
+        ));
+        assert!((repeated.r - direct.r).abs() < 1e-5 && (repeated.b - direct.b).abs() < 1e-5);
     }
 }

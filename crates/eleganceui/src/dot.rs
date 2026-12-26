@@ -31,7 +31,7 @@ use elg_geometry::{
     Alignment, Axis, Edges, FillRule, HorizontalAlignment, LineCap, LineJoin, VerticalAlignment,
 };
 use elg_media::PixelFormat;
-use elg_paint::{BlendMode, Color, ShapeStyle, UnitPoint};
+use elg_paint::{BlendMode, Color, ColorSpace, ShapeStyle, SpreadMode, UnitPoint};
 use elg_platform::{AccessRole, Key, PointerButton, TitleBar};
 use elg_ui::{
     ColorScheme, ContentMode, FloatingAlignment, FloatingBoundary, FloatingEdge, FloatingOverflow,
@@ -337,7 +337,7 @@ dots! {
     glass_thick { ThemeColor => ThemeColor::GlassThick }
     glass_ultra_thick { ThemeColor => ThemeColor::GlassUltraThick }
 
-    // Paths and strokes.
+    // Paths, strokes, and gradients.
     non_zero { FillRule => FillRule::NonZero }
     even_odd { FillRule => FillRule::EvenOdd }
     butt { LineCap => LineCap::Butt }
@@ -345,6 +345,12 @@ dots! {
     bevel { LineJoin => LineJoin::Bevel }
     round { LineCap => LineCap::Round, LineJoin => LineJoin::Round }
     square { LineCap => LineCap::Square }
+    pad { SpreadMode => SpreadMode::Pad }
+    repeat { SpreadMode => SpreadMode::Repeat }
+    reflect { SpreadMode => SpreadMode::Reflect }
+    srgb { ColorSpace => ColorSpace::Srgb }
+    oklab { ColorSpace => ColorSpace::Oklab }
+    oklch { ColorSpace => ColorSpace::Oklch }
 
     // Pointer shapes and accessibility roles; the names several of them have are in one place.
     automatic { PointerStyle => PointerStyle::Automatic, WindowControlsStyle => WindowControlsStyle::Automatic }

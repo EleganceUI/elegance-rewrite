@@ -128,11 +128,8 @@ impl EventDispatcher {
         };
 
         let frame = self.tree.frame(id).unwrap_or_default();
-        let shift = self.tree.drawn_shift(id);
-        let at = Point::new(
-            session.location.x - shift.x - frame.x,
-            session.location.y - shift.y - frame.y,
-        );
+        let local = self.tree.map_to_local(id, session.location);
+        let at = Point::new(local.x - frame.x, local.y - frame.y);
 
         if !session.files.is_empty()
             && let Some(files) = fresh.files

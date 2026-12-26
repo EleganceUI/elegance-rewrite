@@ -10,8 +10,8 @@ use crate::gpu::{Effects, GlyphPlacements, PathMask, glyph_key};
 use crate::gpu::{Kind, Paint, QuadInstance, downsample_factor};
 use elg_geometry::{CornerRadii, Point, Rect};
 use elg_paint::{
-    AngularGradient, BackdropFill, BlendMode, Color, ColorMatrix, EllipticalGradient,
-    LinearGradient, RadialGradient, ShapeStyle, Stops,
+    AngularGradient, BackdropFill, BlendMode, Color, ColorMatrix, ColorSpace, EllipticalGradient,
+    LinearGradient, RadialGradient, ShapeStyle, SpreadMode, Stops,
 };
 use elg_text::{FIELD_EM_PIXELS, FIELD_RANGE};
 use std::collections::HashSet;
@@ -154,6 +154,21 @@ fn as_vec(rect: Rect) -> [f32; 4] {
     [rect.x, rect.y, rect.width, rect.height]
 }
 
+fn gradient_flags(spread: SpreadMode, color_space: ColorSpace) -> f32 {
+    let spread_bits = match spread {
+        SpreadMode::Pad => 0_u32,
+        SpreadMode::Repeat => 1_u32,
+        SpreadMode::Reflect => 2_u32,
+    };
+    let space_bits = match color_space {
+        ColorSpace::Srgb => 0_u32,
+        ColorSpace::Oklab => 1_u32,
+        ColorSpace::Oklch => 2_u32,
+    };
+
+    (spread_bits | (space_bits << 2)) as f32
+}
+
 impl Builder<'_> {
     fn pixels(&self, rect: Rect, clip: &ClipState) -> Rect {
         let s = self.scale;
@@ -197,33 +212,46 @@ impl Builder<'_> {
             ShapeStyle::Color(color) => {
                 quad.color = color.to_linear_premultiplied();
             }
-            ShapeStyle::Linear(LinearGradient { stops, start, end }) => {
+            ShapeStyle::Linear(LinearGradient {
+                stops,
+                start,
+                end,
+                spread,
+                color_space,
+            }) => {
                 let (a, b) = (start.resolve(rect), end.resolve(rect));
                 let (first, count) = self.push_stops(stops);
                 quad = quad.with_paint(Paint::Linear, first, count);
                 quad.gradient = [a.x, a.y, b.x, b.y];
+                quad.extra[1] = gradient_flags(*spread, *color_space);
             }
             ShapeStyle::Radial(RadialGradient {
                 stops,
                 center,
                 start_radius,
                 end_radius,
+                spread,
+                color_space,
             }) => {
                 let c = center.resolve(rect);
                 let (first, count) = self.push_stops(stops);
                 quad = quad.with_paint(Paint::Radial, first, count);
                 quad.gradient = [c.x, c.y, start_radius * s, end_radius * s];
+                quad.extra[1] = gradient_flags(*spread, *color_space);
             }
             ShapeStyle::Elliptical(EllipticalGradient {
                 stops,
                 center,
                 start_radius,
                 end_radius,
+                spread,
+                color_space,
             }) => {
                 let c = center.resolve(rect);
                 let (first, count) = self.push_stops(stops);
                 quad = quad.with_paint(Paint::Elliptical, first, count);
                 quad.gradient = [c.x, c.y, rect.width, rect.height];
+                quad.extra[1] = gradient_flags(*spread, *color_space);
                 quad.extra[2] = *start_radius;
                 quad.extra[3] = *end_radius;
             }
@@ -232,11 +260,14 @@ impl Builder<'_> {
                 center,
                 start_angle,
                 end_angle,
+                spread,
+                color_space,
             }) => {
                 let c = center.resolve(rect);
                 let (first, count) = self.push_stops(stops);
                 quad = quad.with_paint(Paint::Angular, first, count);
                 quad.gradient = [c.x, c.y, start_angle.to_radians(), end_angle.to_radians()];
+                quad.extra[1] = gradient_flags(*spread, *color_space);
             }
             // With fewer effects a backdrop is its shape filled with the tint (the theme's
             // background), the brightness added to each channel, at 0.85 opacity. Saturation, noise
@@ -709,53 +740,230 @@ impl Builder<'_> {
         }
     }
 
-    /// A run of glyphs: one quad per glyph, each sampling its field from the atlas.
+    /// Emits glyph quads for `run` shifted by `shift` points, optionally with SDF/MSDF outlining.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_glyph_quads(
+        &mut self,
+        run: &GlyphRun,
+        clip: &ClipState,
+        shift: Point,
+        fill_color: [f32; 4],
+        stroke_color: [f32; 4],
+        stroke_px: f32,
+        max_sdf_px: f32,
+        screen_range: f32,
+    ) {
+        let visible = clip
+            .scissor
+            .intersection(clip.shape)
+            .intersection(clip.region);
+        let scale = self.scale;
+
+        let mut push_pass =
+            |offset: Point, color: [f32; 4], border: [f32; 4], px: f32, ring: bool| {
+                for glyph in &run.glyphs {
+                    let key = glyph_key(run.font, glyph.glyph, run.kind);
+
+                    // A glyph with no field (a space) or none yet has nothing to draw.
+                    let Some(placement) = self.glyphs.get(&key) else {
+                        continue;
+                    };
+
+                    let (x, y, width, height) = placement.quad(run.size);
+                    let area = Rect::new(
+                        glyph.x + offset.x + x,
+                        glyph.y + offset.y + y,
+                        width,
+                        height,
+                    );
+                    let rect = self.pixels(area, clip);
+
+                    if !rect.intersects(visible) {
+                        continue;
+                    }
+
+                    let slot = placement.slot;
+                    let mut quad = self.instance(Kind::Glyph, rect, clip);
+
+                    quad.shape = [
+                        slot.x as f32,
+                        slot.y as f32,
+                        (slot.x + slot.width) as f32,
+                        (slot.y + slot.height) as f32,
+                    ];
+                    quad.color = color;
+                    quad.border_color = border;
+                    quad.params[0] = screen_range;
+                    quad.params[2] = px;
+                    quad.params[3] = if ring { 1.0 } else { 0.0 };
+
+                    self.push(quad, Some(Source::Atlas));
+                }
+            };
+
+        if stroke_px > max_sdf_px && stroke_px > 0.0 && stroke_color[3] > 0.0 {
+            let sdf_expand = max_sdf_px.max(0.0);
+            let extra_px = (stroke_px - sdf_expand).min(32.0 * scale);
+            let steps: usize = if extra_px <= 2.0 { 8 } else { 16 };
+            let ring_expand = sdf_expand.max(0.001);
+
+            for step in 0..steps {
+                let angle = step as f32 * std::f32::consts::TAU / steps as f32;
+                let offset = Point::new(
+                    shift.x + angle.cos() * extra_px / scale,
+                    shift.y + angle.sin() * extra_px / scale,
+                );
+
+                push_pass(offset, [0.0; 4], stroke_color, ring_expand, true);
+            }
+
+            push_pass(shift, fill_color, stroke_color, sdf_expand, false);
+        } else {
+            push_pass(shift, fill_color, stroke_color, stroke_px, false);
+        }
+    }
+
+    /// A run of glyphs: one quad per glyph, each sampling its field from the atlas, with optional
+    /// drop shadow and SDF/MSDF outline.
     fn glyph_run(&mut self, run: &GlyphRun, clip: &ClipState) {
-        if run.color.a <= 0.0 || run.size.is_nan() || run.size <= 0.0 {
+        if run.size.is_nan() || run.size <= 0.0 || run.glyphs.is_empty() {
             return;
         }
 
-        let color = run.color.to_linear_premultiplied();
+        let stroke = run
+            .stroke
+            .filter(|s| s.color.a > 0.0 && s.width.is_finite() && s.width > 0.0);
+        let shadow = run.shadow.filter(|s| s.color.a > 0.0);
+
+        if run.color.a <= 0.0 && stroke.is_none() && shadow.is_none() {
+            return;
+        }
 
         // How many pixels one field pixel covers. The shader turns the field's distances into
         // coverage over a ramp of this many screen pixels.
         let per_field_pixel = run.size * self.scale / FIELD_EM_PIXELS;
         let screen_range = FIELD_RANGE * per_field_pixel;
+        let max_sdf_px = ((FIELD_RANGE * 0.5 - 0.5) * per_field_pixel).max(0.0);
+        let stroke_px = stroke.map_or(0.0, |s| (s.width * self.scale).min(32.0 * self.scale));
 
-        let visible = clip
-            .scissor
-            .intersection(clip.shape)
-            .intersection(clip.region);
-
-        for glyph in &run.glyphs {
-            let key = glyph_key(run.font, glyph.glyph, run.kind);
-
-            // A glyph with no field (a space) or none yet has nothing to draw.
-            let Some(placement) = self.glyphs.get(&key) else {
-                continue;
+        if let Some(shadow) = shadow {
+            let shadow_radius = if shadow.radius.is_finite() {
+                shadow.radius.max(0.0)
+            } else {
+                0.0
             };
+            let dx = if shadow.x.is_finite() { shadow.x } else { 0.0 };
+            let dy = if shadow.y.is_finite() { shadow.y } else { 0.0 };
+            let shadow_sigma = if self.effects == Effects::Full {
+                shadow_radius * self.scale / 2.0
+            } else {
+                0.0
+            };
+            let shadow_color = shadow.color.to_linear_premultiplied();
 
-            let (x, y, width, height) = placement.quad(run.size);
-            let area = Rect::new(glyph.x + x, glyph.y + y, width, height);
-            let rect = self.pixels(area, clip);
+            if shadow_sigma <= 0.0 {
+                let stroke_shadow = if stroke.is_some() {
+                    shadow_color
+                } else {
+                    [0.0; 4]
+                };
 
-            if !rect.intersects(visible) {
-                continue;
+                self.emit_glyph_quads(
+                    run,
+                    clip,
+                    Point::new(dx, dy),
+                    shadow_color,
+                    stroke_shadow,
+                    stroke_px,
+                    max_sdf_px,
+                    screen_range,
+                );
+            } else {
+                let shadow_margin = (4.0 * shadow_sigma).ceil().min(2048.0) + 2.0;
+                let shadow_move = (dx * self.scale, dy * self.scale);
+                let own = self.pixels(run.bounds, clip).outset(stroke_px + 2.0);
+                let whole = own.outset(shadow_margin);
+                let visible = clip
+                    .scissor
+                    .intersection(clip.shape)
+                    .intersection(clip.region);
+                let reach = shadow_margin + shadow_move.0.abs().max(shadow_move.1.abs());
+                let bounds = whole.intersection(visible.outset(reach));
+
+                if !bounds.is_empty() {
+                    let (x0, y0) = (bounds.min_x().floor(), bounds.min_y().floor());
+                    let (x1, y1) = (bounds.max_x().ceil(), bounds.max_y().ceil());
+                    let extent = Rect::new(x0, y0, x1 - x0, y1 - y0);
+                    let size = (extent.width as u32, extent.height as u32);
+                    let inside = Rect::new(0.0, 0.0, extent.width, extent.height);
+                    let inner = ClipState {
+                        shape: inside,
+                        radii: [0.0; 4],
+                        scissor: inside,
+                        shift: clip.shift,
+                        origin: Point::new(clip.origin.x + x0, clip.origin.y + y0),
+                        image: inside,
+                        region: inside,
+                        tileable: false,
+                    };
+                    let id = self.next_layer;
+                    self.next_layer += 1;
+                    let outer = std::mem::take(&mut self.current);
+                    let white = Color::WHITE.to_linear_premultiplied();
+                    let stroke_white = if stroke.is_some() { white } else { [0.0; 4] };
+
+                    self.emit_glyph_quads(
+                        run,
+                        &inner,
+                        Point::default(),
+                        white,
+                        stroke_white,
+                        stroke_px,
+                        max_sdf_px,
+                        screen_range,
+                    );
+
+                    let batch = std::mem::replace(&mut self.current, outer);
+                    self.finished.push(Pass {
+                        layer: Some(id),
+                        size,
+                        mask: None,
+                        inner_shadow_blur: None,
+                        shadow_blur: Some(shadow_sigma),
+                        blur: None,
+                        batch: QuadBatch {
+                            unsupported: 0,
+                            ..batch
+                        },
+                    });
+
+                    let factor = downsample_factor(shadow_sigma) as f32;
+                    let mut quad = self.instance(
+                        Kind::LayerShadow,
+                        extent.translated(shadow_move.0, shadow_move.1),
+                        clip,
+                    );
+                    quad.shape = [0.0, 0.0, extent.width / factor, extent.height / factor];
+                    quad.color = shadow_color;
+                    self.push(quad, Some(Source::LayerShadow(id)));
+                }
             }
+        }
 
-            let slot = placement.slot;
-            let mut quad = self.instance(Kind::Glyph, rect, clip);
+        if run.color.a > 0.0 || stroke.is_some() {
+            let color = run.color.to_linear_premultiplied();
+            let stroke_color = stroke.map_or([0.0; 4], |s| s.color.to_linear_premultiplied());
 
-            quad.shape = [
-                slot.x as f32,
-                slot.y as f32,
-                (slot.x + slot.width) as f32,
-                (slot.y + slot.height) as f32,
-            ];
-            quad.color = color;
-            quad.params[0] = screen_range;
-
-            self.push(quad, Some(Source::Atlas));
+            self.emit_glyph_quads(
+                run,
+                clip,
+                Point::default(),
+                color,
+                stroke_color,
+                stroke_px,
+                max_sdf_px,
+                screen_range,
+            );
         }
     }
 

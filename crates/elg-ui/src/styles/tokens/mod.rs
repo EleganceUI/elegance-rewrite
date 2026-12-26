@@ -65,6 +65,29 @@ pub struct ShadowToken {
     pub opacity: f32,
 }
 
+impl From<ShadowToken> for elg_paint::Shadow {
+    fn from(token: ShadowToken) -> Self {
+        Self {
+            color: token.color.with_opacity(token.opacity),
+            radius: token.blur,
+            x: token.x,
+            y: token.y,
+            spread: 0.0,
+        }
+    }
+}
+
+impl From<ShadowToken> for elg_paint::TextShadow {
+    fn from(token: ShadowToken) -> Self {
+        Self {
+            color: token.color.with_opacity(token.opacity),
+            radius: token.blur,
+            x: token.x,
+            y: token.y,
+        }
+    }
+}
+
 /// One layer of a fill token: a colour drawn over the layers below it, at an opacity that multiplies
 /// the colour's own alpha.
 #[derive(Debug, Clone, Copy, PartialEq)]

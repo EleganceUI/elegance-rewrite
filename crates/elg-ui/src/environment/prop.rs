@@ -3,12 +3,12 @@
 use crate::environment::EnvironmentValues;
 use crate::events::{HoverDelay, PointerStyle};
 use crate::styles::theme::{ColorScheme, Theme, ThemeColor};
-use crate::styles::tokens::TokenSet;
+use crate::styles::tokens::{ShadowToken, TokenSet};
 use crate::text::font::{Font, Weight};
 use elg_geometry::{EdgeInsets, Size, Transform2D};
 use elg_paint::{
     AngularGradient, BackdropFill, Color, EllipticalGradient, LinearGradient, RadialGradient,
-    ShapeStyle,
+    Shadow, ShapeStyle, TextShadow, TextStroke,
 };
 use elg_reactive::{Binding, Computed, Signal, State};
 use elg_text::{FontFeature, TextAlignment, TruncationMode};
@@ -192,6 +192,7 @@ closure_props!(
     PointerStyle,
     TokenSet,
     Transform2D,
+    TextStroke,
     Option<f32>,
 );
 
@@ -290,6 +291,77 @@ impl IntoProp<ShapeStyle> for State<Color> {
 impl IntoProp<ShapeStyle> for Color {
     fn into_prop(self) -> Prop<ShapeStyle> {
         Prop::Value(ShapeStyle::Color(self))
+    }
+}
+
+/// A value that becomes a [`Shadow`] in an environment: a [`Shadow`] or a [`ShadowToken`].
+pub trait ResolveShadow: 'static {
+    fn resolve_shadow(self, environment: &EnvironmentValues) -> Shadow;
+}
+
+impl ResolveShadow for Shadow {
+    fn resolve_shadow(self, _: &EnvironmentValues) -> Shadow {
+        self
+    }
+}
+
+impl ResolveShadow for ShadowToken {
+    fn resolve_shadow(self, _: &EnvironmentValues) -> Shadow {
+        self.into()
+    }
+}
+
+impl IntoProp<Shadow> for ShadowToken {
+    fn into_prop(self) -> Prop<Shadow> {
+        Prop::Value(self.into())
+    }
+}
+
+impl<F: Fn() -> R + 'static, R: ResolveShadow> IntoProp<Shadow> for F {
+    fn into_prop(self) -> Prop<Shadow> {
+        Prop::from_environment(move |environment| self().resolve_shadow(environment))
+    }
+}
+
+/// A value that becomes a [`TextShadow`] in an environment: a [`TextShadow`], a [`Shadow`], or a
+/// [`ShadowToken`].
+pub trait ResolveTextShadow: 'static {
+    fn resolve_text_shadow(self, environment: &EnvironmentValues) -> TextShadow;
+}
+
+impl ResolveTextShadow for TextShadow {
+    fn resolve_text_shadow(self, _: &EnvironmentValues) -> TextShadow {
+        self
+    }
+}
+
+impl ResolveTextShadow for Shadow {
+    fn resolve_text_shadow(self, _: &EnvironmentValues) -> TextShadow {
+        self.into()
+    }
+}
+
+impl ResolveTextShadow for ShadowToken {
+    fn resolve_text_shadow(self, _: &EnvironmentValues) -> TextShadow {
+        self.into()
+    }
+}
+
+impl IntoProp<TextShadow> for Shadow {
+    fn into_prop(self) -> Prop<TextShadow> {
+        Prop::Value(self.into())
+    }
+}
+
+impl IntoProp<TextShadow> for ShadowToken {
+    fn into_prop(self) -> Prop<TextShadow> {
+        Prop::Value(self.into())
+    }
+}
+
+impl<F: Fn() -> R + 'static, R: ResolveTextShadow> IntoProp<TextShadow> for F {
+    fn into_prop(self) -> Prop<TextShadow> {
+        Prop::from_environment(move |environment| self().resolve_text_shadow(environment))
     }
 }
 

@@ -182,11 +182,11 @@ fn a_border_is_drawn_inside_the_edge() {
 #[test]
 fn a_gradient_mixes_stops_in_srgb() {
     let Some(context) = context() else { return };
-    let gradient = ShapeStyle::Linear(LinearGradient {
-        stops: Stops::evenly(&[Color::BLACK, Color::WHITE]),
-        start: UnitPoint::LEADING,
-        end: UnitPoint::TRAILING,
-    });
+    let gradient = ShapeStyle::Linear(LinearGradient::new(
+        Stops::evenly(&[Color::BLACK, Color::WHITE]),
+        UnitPoint::LEADING,
+        UnitPoint::TRAILING,
+    ));
     let s = scene(
         100,
         4,
@@ -220,11 +220,11 @@ fn a_gradient_with_more_stops_than_a_row_of_the_table_holds_is_read_from_the_nex
             GradientStop::new(color, i as f32 / 599.0)
         })
         .collect();
-    let gradient = ShapeStyle::Linear(LinearGradient {
-        stops: Stops(stops),
-        start: UnitPoint::LEADING,
-        end: UnitPoint::TRAILING,
-    });
+    let gradient = ShapeStyle::Linear(LinearGradient::new(
+        Stops(stops),
+        UnitPoint::LEADING,
+        UnitPoint::TRAILING,
+    ));
     let s = scene(
         100,
         4,
@@ -249,11 +249,11 @@ fn a_subtle_gradient_is_dithered_across_rows_to_break_8bit_banding() {
     // is a solid uniform stripe; with IGN dithering, fractional columns mix adjacent 8-bit levels.
     let start = Color::new(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, 1.0);
     let end = Color::new(20.0 / 255.0, 20.0 / 255.0, 22.0 / 255.0, 1.0);
-    let gradient = ShapeStyle::Linear(LinearGradient {
-        stops: Stops::evenly(&[start, end]),
-        start: UnitPoint::LEADING,
-        end: UnitPoint::TRAILING,
-    });
+    let gradient = ShapeStyle::Linear(LinearGradient::new(
+        Stops::evenly(&[start, end]),
+        UnitPoint::LEADING,
+        UnitPoint::TRAILING,
+    ));
     let s = scene(
         200,
         32,

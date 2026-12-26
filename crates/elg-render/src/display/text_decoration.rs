@@ -3,7 +3,7 @@
 
 use crate::display::{Command, RectCommand};
 use elg_geometry::{CornerRadii, Point, Rect};
-use elg_paint::{Color, ShapeStyle};
+use elg_paint::{Color, ShapeStyle, TextShadow, TextStroke};
 use elg_text::{LaidGlyph, TextAlignment, TextLayout};
 
 /// How far a background reaches beyond the text on each side, in points.
@@ -39,6 +39,10 @@ pub struct TextLook<'a> {
     pub underline: bool,
     /// Strikes through the whole text (in addition to any per-run strikethrough).
     pub strikethrough: bool,
+    /// Optional shadow drawn behind the glyphs.
+    pub shadow: Option<TextShadow>,
+    /// Optional outline drawn around the glyphs.
+    pub stroke: Option<TextStroke>,
 }
 
 impl<'a> TextLook<'a> {
@@ -49,6 +53,8 @@ impl<'a> TextLook<'a> {
             runs: &[],
             underline: false,
             strikethrough: false,
+            shadow: None,
+            stroke: None,
         }
     }
 
@@ -59,6 +65,8 @@ impl<'a> TextLook<'a> {
             runs: &[],
             underline,
             strikethrough,
+            shadow: None,
+            stroke: None,
         }
     }
 
@@ -69,7 +77,23 @@ impl<'a> TextLook<'a> {
             runs,
             underline: false,
             strikethrough: false,
+            shadow: None,
+            stroke: None,
         }
+    }
+
+    /// Adds a text shadow to this look.
+    pub fn with_shadow(mut self, shadow: Option<TextShadow>) -> Self {
+        self.shadow = shadow;
+
+        self
+    }
+
+    /// Adds a text outline to this look.
+    pub fn with_stroke(mut self, stroke: Option<TextStroke>) -> Self {
+        self.stroke = stroke;
+
+        self
     }
 
     /// The look of the run a glyph is in; outside every run the text's own.

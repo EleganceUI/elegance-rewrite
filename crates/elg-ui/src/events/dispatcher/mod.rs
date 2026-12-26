@@ -200,7 +200,8 @@ impl EventDispatcher {
             .map(|target| {
                 let mut style = PointerStyle::Automatic;
                 run_app_code(AppCode::EventHandler, || {
-                    style = target.pointer_style(self.last_location);
+                    let local = self.tree.map_to_local(target.id(), self.last_location);
+                    style = target.pointer_style(local);
                 });
                 style
             })
@@ -590,12 +591,10 @@ impl EventDispatcher {
     }
 
     /// The event as the element sees it: where the element was laid out, which differs from where
-    /// it is drawn and hit below what was offset.
+    /// it is drawn and hit below what was offset or transformed with opt-in hit testing.
     fn local(&self, event: &PointerEvent, target: &EventTarget) -> PointerEvent {
-        let shift = self.tree.drawn_shift(target.id());
-
         PointerEvent {
-            location: Point::new(event.location.x - shift.x, event.location.y - shift.y),
+            location: self.tree.map_to_local(target.id(), event.location),
             ..*event
         }
     }

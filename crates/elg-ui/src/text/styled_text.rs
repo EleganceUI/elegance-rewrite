@@ -11,12 +11,13 @@ use crate::styles::theme::ForegroundKey;
 use crate::text::font::{Font, Fonts, FontsKey, Weight};
 use crate::text::run_style::TextRun;
 use crate::text::typography::{
-    FontOverrides, LayoutCache, LayoutCacheKey, LineHeight, TextStyle, TextStyleOverrides,
+    FontOverrides, LayoutCache, LayoutCacheKey, LineHeight, TextShadowOptions, TextStyle,
+    TextStyleOverrides, text_stroke_prop,
 };
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_geometry::{Point, ProposedSize, Rect, Size};
-use elg_paint::Color;
+use elg_paint::{Color, TextShadow};
 use elg_platform::PointerButton;
 use elg_reactive::untrack;
 use elg_render::display::{GlyphRun, RunLook, TextLook, run_backgrounds, run_lines};
@@ -115,6 +116,33 @@ impl StyledText {
         self.style.strikethrough = Some(strikethrough.into_prop());
 
         self
+    }
+
+    /// Draws a shadow behind the glyphs of this styled text.
+    pub fn text_shadow(mut self, shadow: impl IntoProp<TextShadow>) -> Self {
+        self.style.shadow = Some(shadow.into_prop());
+
+        self
+    }
+
+    /// Draws a shadow behind the glyphs of this styled text configured from [`TextShadowOptions`].
+    pub fn text_shadow_with(
+        self,
+        options: impl FnOnce(TextShadowOptions) -> TextShadowOptions,
+    ) -> Self {
+        self.text_shadow(options(TextShadowOptions::default()).shadow)
+    }
+
+    /// Draws an outline of `color` and `width` points around the glyphs of this styled text.
+    pub fn text_stroke(mut self, color: impl IntoProp<Color>, width: impl IntoProp<f32>) -> Self {
+        self.style.stroke = Some(text_stroke_prop(color, width));
+
+        self
+    }
+
+    /// Alias for [`text_stroke`](Self::text_stroke).
+    pub fn text_outline(self, color: impl IntoProp<Color>, width: impl IntoProp<f32>) -> Self {
+        self.text_stroke(color, width)
     }
 
     /// At most this many lines, cut with an ellipsis when there is more. 0 is no limit.
@@ -396,6 +424,8 @@ impl ElementKind for StyledElement {
             runs: &looks,
             underline: data.style.underline,
             strikethrough: data.style.strikethrough,
+            shadow: data.style.shadow,
+            stroke: data.style.stroke,
         };
         let origin = Point::new(frame.x, frame.y);
         let alignment = data.style.alignment;

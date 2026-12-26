@@ -25,13 +25,14 @@ use crate::styles::theme::ForegroundKey;
 use crate::text::font::{Font, Fonts, FontsKey, Weight};
 use crate::text::selection::{Selectable, SelectionSlot, selection_color};
 use crate::text::typography::{
-    FontOverrides, LayoutCache, LayoutCacheKey, LineHeight, TextStyle, TextStyleOverrides,
+    FontOverrides, LayoutCache, LayoutCacheKey, LineHeight, TextShadowOptions, TextStyle,
+    TextStyleOverrides, text_stroke_prop,
 };
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_animation::Animated;
 use elg_geometry::{CornerRadii, Point, ProposedSize, Rect, Size};
-use elg_paint::{Color, ShapeStyle};
+use elg_paint::{Color, ShapeStyle, TextShadow};
 use elg_platform::{PointerButton, PointerSource};
 use elg_reactive::untrack;
 use elg_render::display::{Command, GlyphRun, RectCommand, TextLook, run_lines};
@@ -138,6 +139,33 @@ impl Text {
         self.style.strikethrough = Some(strikethrough.into_prop());
 
         self
+    }
+
+    /// Draws a shadow behind the glyphs of this text.
+    pub fn text_shadow(mut self, shadow: impl IntoProp<TextShadow>) -> Self {
+        self.style.shadow = Some(shadow.into_prop());
+
+        self
+    }
+
+    /// Draws a shadow behind the glyphs of this text configured from [`TextShadowOptions`].
+    pub fn text_shadow_with(
+        self,
+        options: impl FnOnce(TextShadowOptions) -> TextShadowOptions,
+    ) -> Self {
+        self.text_shadow(options(TextShadowOptions::default()).shadow)
+    }
+
+    /// Draws an outline of `color` and `width` points around the glyphs of this text.
+    pub fn text_stroke(mut self, color: impl IntoProp<Color>, width: impl IntoProp<f32>) -> Self {
+        self.style.stroke = Some(text_stroke_prop(color, width));
+
+        self
+    }
+
+    /// Alias for [`text_stroke`](Self::text_stroke).
+    pub fn text_outline(self, color: impl IntoProp<Color>, width: impl IntoProp<f32>) -> Self {
+        self.text_stroke(color, width)
     }
 
     /// At most this many lines, cut with an ellipsis when there is more. 0 is no limit.
@@ -385,6 +413,17 @@ impl ElementKind for TextElement {
         if data.style.truncation_mode != TruncationMode::Tail {
             out.property("truncation", format!("{:?}", data.style.truncation_mode));
         }
+        if let Some(shadow) = data.style.shadow {
+            out.property(
+                "text shadow",
+                format!("r {:.1} ({:.1}, {:.1})", shadow.radius, shadow.x, shadow.y),
+            );
+            out.swatch("text shadow color", shadow.color);
+        }
+        if let Some(stroke) = data.style.stroke {
+            out.property("text stroke", format!("{:.1}", stroke.width));
+            out.swatch("text stroke color", stroke.color);
+        }
         out.swatch("color", color);
         if data.color.animating() {
             out.badges.animating = true;
@@ -464,9 +503,11 @@ impl ElementKind for TextElement {
         let color = data.color.current();
         let origin = Point::new(frame.x, frame.y);
 
-        if data.style.underline || data.style.strikethrough {
-            let look = TextLook::decorated(color, data.style.underline, data.style.strikethrough);
+        let look = TextLook::decorated(color, data.style.underline, data.style.strikethrough)
+            .with_shadow(data.style.shadow)
+            .with_stroke(data.style.stroke);
 
+        if data.style.underline || data.style.strikethrough {
             list.commands.extend(run_lines(
                 &text,
                 &look,
@@ -477,12 +518,12 @@ impl ElementKind for TextElement {
             ));
         }
 
-        let drawn = GlyphRun::from_layout(
+        let drawn = GlyphRun::from_layout_with(
             fonts.library(),
             &text,
             FieldKind::Multi,
             data.font.size(),
-            color,
+            &look,
             origin,
             frame.width,
             data.style.alignment,

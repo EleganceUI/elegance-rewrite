@@ -20,11 +20,11 @@ fn stops(from: Color, to: Color) -> Stops {
 }
 
 fn linear() -> View {
-    let gradient = LinearGradient {
-        stops: stops(color(1.0, 0.2, 0.2), color(0.2, 0.2, 1.0)),
-        start: UnitPoint::LEADING,
-        end: UnitPoint::TRAILING,
-    };
+    let gradient = LinearGradient::new(
+        stops(color(1.0, 0.2, 0.2), color(0.2, 0.2, 1.0)),
+        UnitPoint::LEADING,
+        UnitPoint::TRAILING,
+    );
 
     Rectangle()
         .fill(ShapeStyle::Linear(gradient))
@@ -32,12 +32,12 @@ fn linear() -> View {
 }
 
 fn radial() -> View {
-    let gradient = RadialGradient {
-        stops: stops(color(1.0, 0.9, 0.2), color(0.1, 0.4, 0.2)),
-        center: UnitPoint::CENTER,
-        start_radius: 0.0,
-        end_radius: 40.0,
-    };
+    let gradient = RadialGradient::new(
+        stops(color(1.0, 0.9, 0.2), color(0.1, 0.4, 0.2)),
+        UnitPoint::CENTER,
+        0.0,
+        40.0,
+    );
 
     Rectangle()
         .fill(ShapeStyle::Radial(gradient))

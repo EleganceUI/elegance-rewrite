@@ -5,7 +5,9 @@
 //! Coordinates are points; the renderer scales them to pixels.
 
 use elg_geometry::{CornerRadii, FillRule, Point, Polyline, Rect, Size};
-use elg_paint::{BlendMode, Color, ColorMatrix, LayerTransform, Shadow, ShapeStyle};
+use elg_paint::{
+    BlendMode, Color, ColorMatrix, LayerTransform, Shadow, ShapeStyle, TextShadow, TextStroke,
+};
 use elg_text::{FieldKind, FontId};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -123,6 +125,10 @@ pub struct GlyphRun {
     pub glyphs: Vec<PlacedGlyph>,
     /// A rectangle that contains every glyph's ink.
     pub bounds: Rect,
+    /// Optional shadow drawn behind the glyphs.
+    pub shadow: Option<TextShadow>,
+    /// Optional outline drawn around the glyphs.
+    pub stroke: Option<TextStroke>,
 }
 
 /// A blurred shadow under a rounded rectangle.
