@@ -296,12 +296,27 @@ impl TokenSet {
         self.token(name, TokenValue::Colour(color))
     }
 
+    /// Adds a colour token with separate values for the light and dark schemes.
+    pub fn colour_schemes(self, name: &str, light: Color, dark: Color) -> Self {
+        self.token_schemes(name, TokenValue::Colour(light), TokenValue::Colour(dark))
+    }
+
     pub fn opacity(self, name: &str, opacity: f32) -> Self {
         self.token(name, TokenValue::Opacity(opacity))
     }
 
+    /// Adds an opacity token with separate values for the light and dark schemes.
+    pub fn opacity_schemes(self, name: &str, light: f32, dark: f32) -> Self {
+        self.token_schemes(name, TokenValue::Opacity(light), TokenValue::Opacity(dark))
+    }
+
     pub fn length(self, name: &str, length: f32) -> Self {
         self.token(name, TokenValue::Length(length))
+    }
+
+    /// Adds a length token with separate values for the light and dark schemes.
+    pub fn length_schemes(self, name: &str, light: f32, dark: f32) -> Self {
+        self.token_schemes(name, TokenValue::Length(light), TokenValue::Length(dark))
     }
 
     pub fn font_size(self, name: &str, size: f32) -> Self {
@@ -379,6 +394,16 @@ struct Layer {
 
 /// The tokens of an environment: the shipped ones, with the replacements of the views above, the
 /// nearest first.
+///
+/// # Stability and extension contract
+///
+/// - Shipped token names use dot-separated lowercase segments (for example `color.accent`,
+///   `classic.radius.button`) and preserve their [`TokenKind`] across minor releases.
+/// - Overrides installed with [`.tokens(...)`](TokensExt::tokens) layer on top of outer tokens:
+///   existing tokens must keep their [`TokenKind`], and application-defined tokens must use the
+///   `app.` prefix (for example `app.brand.surface`).
+/// - Reading tokens through [`EnvironmentValues`] (`token_colour`, `token_length`, etc.) is a
+///   tracked read against both [`TokensKey`] and [`ColorSchemeKey`].
 #[derive(Clone)]
 pub struct Tokens {
     layer: Rc<Layer>,

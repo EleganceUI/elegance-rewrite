@@ -1,6 +1,7 @@
 //! Reactive arguments: a plain value, or anything that produces one.
 
 use crate::environment::EnvironmentValues;
+use crate::events::focus_ring::FocusRingStyle;
 use crate::events::{HoverDelay, PointerStyle};
 use crate::styles::theme::{ColorScheme, Theme, ThemeColor};
 use crate::styles::tokens::TokenSet;
@@ -188,6 +189,7 @@ closure_props!(
     EdgeInsets,
     ColorScheme,
     Theme,
+    FocusRingStyle,
     HoverDelay,
     PointerStyle,
     TokenSet,

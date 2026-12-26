@@ -61,6 +61,18 @@ impl ComboBoxConfiguration {
         }
     }
 
+    /// Explicitly sets whether the options dropdown is open (opening is ignored while disabled).
+    pub fn set_open(&self, open: bool) {
+        if !open || untrack(|| (self.enabled)()) {
+            self.open.set(open);
+        }
+    }
+
+    /// Binding to the dropdown open state.
+    pub fn open_binding(&self) -> Binding<bool> {
+        self.open.into()
+    }
+
     /// False inside `.disabled(true)`. A tracked read.
     pub fn is_enabled(&self) -> bool {
         (self.enabled)()

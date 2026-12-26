@@ -229,6 +229,18 @@ impl ColorPickerConfiguration {
         }
     }
 
+    /// Explicitly sets whether the color picker popover is open (opening is ignored while disabled).
+    pub fn set_open(&self, open: bool) {
+        if !open || untrack(|| self.is_enabled()) {
+            self.open.set(open);
+        }
+    }
+
+    /// Binding to the popover open state, for attaching custom popovers in external styles.
+    pub fn open_binding(&self) -> Binding<bool> {
+        self.open.into()
+    }
+
     /// False inside `.disabled(true)`. A tracked read.
     pub fn is_enabled(&self) -> bool {
         self.shared.version.get();
@@ -806,7 +818,7 @@ impl ColorPickerStyle for DefaultColorPickerStyle {
             .into_view()
             .button_style(SwatchButtonStyle)
             .popover_with(
-                picker.open,
+                picker.open_binding(),
                 move || {
                     View::new(ColorPopoverNode {
                         picker: pop_picker.clone(),

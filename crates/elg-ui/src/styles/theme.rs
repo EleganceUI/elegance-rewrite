@@ -123,11 +123,27 @@ impl BlurTokens {
 }
 
 /// The colours and blurs the built-in views use.
+///
+/// # Stability and extension contract
+///
+/// - [`Theme::default()`] derives a theme from [`Tokens::shipped()`].
+/// - Setting [`ThemeKey`] (via [`.theme(...)`](crate::EnvironmentExt::theme)) overrides the
+///   semantic palette and blur radii for a view subtree, taking precedence over token-derived
+///   defaults while still allowing per-subtree [`ColorSchemeKey`], [`TintKey`], and [`TokensKey`]
+///   overrides.
+/// - All fields on [`Theme`], [`ThemeColors`], and [`BlurTokens`] are public and `Copy`, so
+///   downstream crates can construct or patch themes directly with struct update syntax.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub light: ThemeColors,
     pub dark: ThemeColors,
     pub blur: BlurTokens,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Tokens::shipped().theme()
+    }
 }
 
 impl Theme {
