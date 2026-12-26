@@ -9,6 +9,7 @@ use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::NSApplication;
 use objc2_foundation::{NSArray, NSString};
 use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use winit::event_loop::EventLoopProxy;
 
@@ -57,7 +58,8 @@ extern "C-unwind" fn open_urls(
     _app: *mut AnyObject,
     urls: *mut AnyObject,
 ) {
-    let _ = std::panic::catch_unwind(|| {
+    // Neither callback reuses AppKit's objects after catching a panic.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
         if urls.is_null() {
             return;
         }
@@ -99,7 +101,7 @@ extern "C-unwind" fn open_urls(
                 }
             }
         });
-    });
+    }));
 }
 
 extern "C-unwind" fn open_files(
@@ -108,7 +110,7 @@ extern "C-unwind" fn open_files(
     app: *mut AnyObject,
     filenames: *mut AnyObject,
 ) {
-    let _ = std::panic::catch_unwind(|| {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
         if !filenames.is_null() {
             // SAFETY: AppKit passes a valid `NSArray<NSString>` to `application:openFiles:`.
             let list: &NSArray<NSString> = unsafe { &*(filenames as *const NSArray<NSString>) };
@@ -132,5 +134,5 @@ extern "C-unwind" fn open_files(
                 let _: () = msg_send![app, replyToOpenOrPrint: 0usize];
             }
         }
-    });
+    }));
 }
