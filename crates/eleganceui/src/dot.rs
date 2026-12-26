@@ -28,15 +28,17 @@
 use eleganceui_macros::dots;
 use elg_animation::{Animation, KeyframeProperty, Spring, Transition};
 use elg_geometry::{
-    Alignment, Axis, Edges, FillRule, HorizontalAlignment, LineCap, LineJoin, VerticalAlignment,
+    Alignment, Axis, Edges, FillRule, HorizontalAlignment, LineCap, LineJoin, StrokeAlignment,
+    VerticalAlignment,
 };
 use elg_media::PixelFormat;
 use elg_paint::{BlendMode, Color, ShapeStyle, UnitPoint};
 use elg_platform::{AccessRole, Key, PointerButton, TitleBar};
 use elg_ui::{
     ColorScheme, ContentMode, FloatingAlignment, FloatingBoundary, FloatingEdge, FloatingOverflow,
-    Font, GesturePriority, IntoProp, PageTransition, PointerStyle, Prop, ScrollAxes, TabPlacement,
-    TextAlignment, ThemeBlur, ThemeColor, TruncationMode, Weight, WindowControlsStyle,
+    Font, GesturePriority, IntoProp, PageTransition, PointerStyle, Prop, ScrollAxes,
+    StrokePaintOrder, TabPlacement, TextAlignment, ThemeBlur, ThemeColor, TruncationMode, Weight,
+    WindowControlsStyle,
 };
 
 /// `.name` in `elg!`: a value whose type is the name, spelled with [`chars`].
@@ -164,6 +166,7 @@ dots! {
         TextAlignment => TextAlignment::Center,
         UnitPoint => UnitPoint::CENTER,
         FloatingAlignment => FloatingAlignment::Center,
+        StrokeAlignment => StrokeAlignment::Center,
     }
     trailing {
         HorizontalAlignment => HorizontalAlignment::Trailing,
@@ -345,6 +348,10 @@ dots! {
     bevel { LineJoin => LineJoin::Bevel }
     round { LineCap => LineCap::Round, LineJoin => LineJoin::Round }
     square { LineCap => LineCap::Square }
+    inside { StrokeAlignment => StrokeAlignment::Inside }
+    outside { StrokeAlignment => StrokeAlignment::Outside }
+    above_fill { StrokePaintOrder => StrokePaintOrder::AboveFill }
+    below_fill { StrokePaintOrder => StrokePaintOrder::BelowFill }
 
     // Pointer shapes and accessibility roles; the names several of them have are in one place.
     automatic { PointerStyle => PointerStyle::Automatic, WindowControlsStyle => WindowControlsStyle::Automatic }

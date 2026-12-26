@@ -3,9 +3,11 @@
 mod common;
 
 use common::*;
-use elg_geometry::{FillRule, Point, Rect};
+use elg_geometry::{FillRule, Path, Point, Polyline, Rect, StrokeAlignment, StrokeStyle};
 use elg_paint::{Color, LinearGradient, ShapeStyle, Stops, UnitPoint};
+use elg_render::display::{Command, PathCommand};
 use elg_render::gpu::{EffectsSetting, Renderer, Target};
+use std::sync::Arc;
 
 const BLACK_ON_WHITE: Color = Color::WHITE;
 
@@ -225,4 +227,109 @@ fn identical_paths_with_distinct_arcs_share_one_cached_mask() {
         "{:?}",
         context.errors().first()
     );
+}
+
+#[test]
+fn paint_bounds_anchors_a_gradient_to_the_full_shape_even_when_trimmed() {
+    let Some(context) = context() else { return };
+    // A horizontal black-to-white gradient over [0, 100] applied to a trimmed [0, 50] half-bar.
+    let gradient = ShapeStyle::Linear(LinearGradient {
+        stops: Stops::evenly(&[Color::BLACK, Color::WHITE]),
+        start: UnitPoint::LEADING,
+        end: UnitPoint::TRAILING,
+    });
+    let polygons = vec![Polyline {
+        points: square(0.0, 20.0, 50.0)
+            .into_iter()
+            .map(|(x, y)| Point::new(x, y))
+            .collect(),
+        closed: true,
+    }];
+    let command = Command::Path(PathCommand {
+        polygons: Arc::new(polygons),
+        bounds: Rect::new(0.0, 20.0, 50.0, 50.0),
+        paint_bounds: Some(Rect::new(0.0, 20.0, 100.0, 50.0)),
+        scale: 1.0,
+        offset: Point::default(),
+        fill: gradient,
+        rule: FillRule::NonZero,
+    });
+    let frame = draw(&context, &scene(100, 90, Color::BLACK, vec![command]));
+
+    // At x = 49 (nearly the right edge of the trimmed half), the gradient is near 50% gray (~128),
+    // not near white (255) as it would be without paint_bounds.
+    assert!(near(frame.at(49, 45)[0], 128, 6), "{:?}", frame.at(49, 45));
+    assert!(near(frame.at(25, 45)[0], 64, 6), "{:?}", frame.at(25, 45));
+}
+
+#[test]
+fn stroked_paths_render_gradients_dashes_dots_and_aligned_strokes() {
+    let Some(context) = context() else { return };
+    let path_cmd = |p: &Path, fill: ShapeStyle| {
+        let polygons: Vec<Polyline> = p
+            .flatten(0.1)
+            .into_iter()
+            .filter(|line| line.points.len() >= 3)
+            .map(|mut line| {
+                line.closed = true;
+                line
+            })
+            .collect();
+        Command::Path(PathCommand {
+            polygons: Arc::new(polygons),
+            bounds: p.bounds(),
+            paint_bounds: None,
+            scale: 1.0,
+            offset: Point::default(),
+            fill,
+            rule: FillRule::NonZero,
+        })
+    };
+
+    // Dashed gradient line across the top.
+    let mut line = Path::new();
+    line.move_to(Point::new(10.0, 20.0))
+        .line_to(Point::new(90.0, 20.0));
+    let dashed_stroke = line.stroked(&StrokeStyle::dashed(6.0, 20.0, 20.0), 0.1);
+    let gradient = ShapeStyle::Linear(LinearGradient {
+        stops: Stops::evenly(&[Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]),
+        start: UnitPoint::LEADING,
+        end: UnitPoint::TRAILING,
+    });
+    let frame = draw(
+        &context,
+        &scene(
+            100,
+            40,
+            Color::BLACK,
+            vec![path_cmd(&dashed_stroke, gradient)],
+        ),
+    );
+    // First dash (x=10..30) is red-dominant, gap (x=30..50) is black, second dash (x=50..70) is purple/blue.
+    assert!(
+        frame.at(15, 20)[0] > 200 && frame.at(15, 20)[2] < 60,
+        "{:?}",
+        frame.at(15, 20)
+    );
+    assert_eq!(frame.at(40, 20), [0, 0, 0, 255]);
+    assert!(frame.at(65, 20)[2] > 140, "{:?}", frame.at(65, 20));
+
+    // Outside-aligned square stroke leaves the square interior untouched.
+    let mut box_path = Path::new();
+    box_path.add_rect(Rect::new(20.0, 20.0, 40.0, 40.0));
+    let outside = box_path.stroked(
+        &StrokeStyle::solid(6.0).alignment(StrokeAlignment::Outside),
+        0.1,
+    );
+    let frame = draw(
+        &context,
+        &scene(
+            80,
+            80,
+            Color::BLACK,
+            vec![path_cmd(&outside, ShapeStyle::Color(Color::WHITE))],
+        ),
+    );
+    assert_eq!(frame.at(17, 40), [255, 255, 255, 255], "on outside stroke");
+    assert_eq!(frame.at(23, 40), [0, 0, 0, 255], "inside box stays clear");
 }

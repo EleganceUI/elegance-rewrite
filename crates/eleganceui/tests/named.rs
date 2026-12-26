@@ -178,3 +178,37 @@ fn shorthand_names_are_the_values_they_stand_for() {
     assert_eq!(enter, Key::Enter);
     assert_eq!(multiply, BlendMode::Multiply);
 }
+
+#[test]
+fn shape_trim_stroke_presets_borders_and_outlines_work_in_elg() {
+    let phase = State::new(0.0_f32);
+    let progress = State::new(0.75_f32);
+    let gradient = LinearGradient {
+        stops: Stops::evenly(&[Color::WHITE, Color::BLACK]),
+        start: UnitPoint::LEADING,
+        end: UnitPoint::TRAILING,
+    };
+
+    let view = elg! {
+        VStack(spacing: 8) {
+            Circle()
+                .trim(0.0, 5.0 / 6.0)
+                .stroke_styled(.accent, StrokeStyle::solid(4.0).cap(.round).join(.round))
+                .frame(width: 40, height: 40)
+            Circle()
+                .trim(0.0, progress)
+                .fill(.surface)
+                .stroke(gradient.clone(), 6, alignment: .outside, paint_order: .below_fill, cap: .round)
+                .frame(width: 40, height: 40)
+            Rectangle()
+                .stroke_border_styled(.outline, StrokeStyle::dotted(2.0, 4.0))
+                .frame(width: 40, height: 20)
+            Text("Card")
+                .border(.accent, 2, shape: RoundedRectangle(8), dash: [6.0, 4.0], dash_phase: phase, cap: .round)
+                .outline(gradient, 2, offset: 4, corner_radius: 8, dash: [6.0, 4.0], dash_phase: phase)
+        }
+    };
+
+    let frame = laid_out(view.into_view());
+    assert!(frame.width > 0.0 && frame.height > 0.0);
+}

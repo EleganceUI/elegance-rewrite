@@ -159,7 +159,8 @@ pub use graphics::async_image::{
 };
 pub use graphics::canvas::{GraphicsContext, canvas};
 pub use graphics::decoration::{
-    BackdropExt, BackdropOptions, DecorationExt, DecorationOptions, FillMask, IntoMask, ViewMask,
+    BackdropExt, BackdropOptions, BorderOptions, DecorationExt, DecorationOptions, FillMask,
+    IntoMask, OutlineOptions, ViewMask,
 };
 pub use graphics::effects::{
     AnchorOptions, BlurOptions, ColorFilter, Effects, EffectsExt, FewerEffectsKey, ShadowOptions,
@@ -180,7 +181,8 @@ pub use graphics::raster::{
     set_max_texture_side,
 };
 pub use graphics::shapes::{
-    Capsule, Circle, IntoShape, PathShapeOptions, Rectangle, Shape, ShapeExt,
+    Capsule, Circle, IntoShape, PathShapeOptions, Rectangle, Shape, ShapeExt, StrokeOptions,
+    StrokePaintOrder,
 };
 pub use graphics::video::{CameraView, GpuImageView, VideoControls, VideoFeedView, VideoView};
 pub use keymap::{KeyBinding, KeyContext, KeySequence, Keymap, KeymapError};

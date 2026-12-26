@@ -7,9 +7,10 @@ use crate::layout::Layout;
 use crate::styles::theme::ForegroundKey;
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
-use elg_animation::{Animated, Animation};
+use elg_animation::{Animated, Animation, Interpolate};
 use elg_geometry::{
-    CornerRadii, FillRule, Path, Point, Polyline, ProposedSize, Rect, Size, StrokeStyle,
+    CornerRadii, FillRule, LineCap, LineJoin, Path, Point, Polyline, ProposedSize, Rect, Size,
+    StrokeAlignment, StrokeStyle,
 };
 use elg_paint::{Color, ShapeStyle};
 use elg_render::display::{Command, PathCommand, RectCommand};
@@ -21,6 +22,81 @@ const DEFAULT_IDEAL_SIZE: Size = Size::new(10.0, 10.0);
 
 /// How finely outlines are cut into straight lines to tell what is inside: a quarter point.
 const FLATTEN_TOLERANCE: f32 = 0.25;
+
+/// The order in which a shape's fill and stroke are painted, matching CSS `paint-order`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrokePaintOrder {
+    /// Draw the fill first, then the stroke on top (the default).
+    #[default]
+    AboveFill,
+    /// Draw the stroke first, then the fill on top so thick strokes never encroach on the fill.
+    BelowFill,
+}
+
+/// Extra stroke settings passed by name in `elg!`:
+/// `Circle().stroke(.accent, 4, alignment: .outside, paint_order: .below_fill, cap: .round)`.
+#[derive(Clone, Default)]
+pub struct StrokeOptions {
+    pub cap: Option<LineCap>,
+    pub join: Option<LineJoin>,
+    pub miter_limit: Option<f32>,
+    pub dash: Option<Vec<f32>>,
+    pub dash_phase: Option<Prop<f32>>,
+    pub alignment: Option<StrokeAlignment>,
+    pub paint_order: Option<StrokePaintOrder>,
+    pub double: Option<bool>,
+}
+
+#[crate::dot_helpers]
+impl StrokeOptions {
+    pub fn cap(mut self, cap: impl Into<LineCap>) -> Self {
+        self.cap = Some(cap.into());
+
+        self
+    }
+
+    pub fn join(mut self, join: impl Into<LineJoin>) -> Self {
+        self.join = Some(join.into());
+
+        self
+    }
+
+    pub fn miter_limit(mut self, limit: impl Number) -> Self {
+        self.miter_limit = Some(limit.to_f32());
+
+        self
+    }
+
+    pub fn dash(mut self, pattern: impl Into<Vec<f32>>) -> Self {
+        self.dash = Some(pattern.into());
+
+        self
+    }
+
+    pub fn dash_phase(mut self, phase: impl IntoProp<f32>) -> Self {
+        self.dash_phase = Some(phase.into_prop());
+
+        self
+    }
+
+    pub fn alignment(mut self, alignment: impl Into<StrokeAlignment>) -> Self {
+        self.alignment = Some(alignment.into());
+
+        self
+    }
+
+    pub fn paint_order(mut self, order: impl Into<StrokePaintOrder>) -> Self {
+        self.paint_order = Some(order.into());
+
+        self
+    }
+
+    pub fn double(mut self, double: bool) -> Self {
+        self.double = Some(double);
+
+        self
+    }
+}
 
 /// Where the outline of a path shape comes from.
 pub(crate) struct ShapePath {
@@ -57,11 +133,31 @@ impl PartialEq for ShapeKind {
 /// A line along the edge of a shape.
 #[derive(Clone, PartialEq)]
 pub(crate) struct ShapeStroke {
-    color: Prop<Color>,
-    width: f32,
-    /// On the edge; if not, inside it.
-    centered: bool,
+    paint: Prop<ShapeStyle>,
+    width: Prop<f32>,
+    dash_phase: Prop<f32>,
+    alignment: StrokeAlignment,
+    paint_order: StrokePaintOrder,
     style: StrokeStyle,
+}
+
+impl ShapeStroke {
+    fn static_eq(&self, other: &Self) -> bool {
+        self.alignment == other.alignment
+            && self.paint_order == other.paint_order
+            && self.style.cap == other.style.cap
+            && self.style.join == other.style.join
+            && self.style.miter_limit == other.style.miter_limit
+            && self.style.dash == other.style.dash
+            && self.style.double == other.style.double
+    }
+}
+
+/// Arc-length fraction range of a shape's outline to keep.
+#[derive(Clone, PartialEq)]
+struct ShapeTrim {
+    from: Prop<f32>,
+    to: Prop<f32>,
 }
 
 /// Options of a shape made of a path.
@@ -82,6 +178,9 @@ pub struct Shape {
     kind: ShapeKind,
     fill: Option<Prop<ShapeStyle>>,
     stroke: Option<ShapeStroke>,
+    trim: Option<ShapeTrim>,
+    /// Concentric expansion outside the frame, in points (used by view outlines).
+    outset: Option<Prop<f32>>,
 }
 
 #[crate::dot_helpers]
@@ -91,6 +190,8 @@ impl Shape {
             kind,
             fill: None,
             stroke: None,
+            trim: None,
+            outset: None,
         }
     }
 
@@ -147,43 +248,192 @@ impl Shape {
         self
     }
 
-    /// A line of `width` points along the edge, half of it outside.
-    pub fn stroke(self, color: impl IntoProp<Color>, width: impl Number) -> Self {
-        let width = width.to_f32();
-        self.stroke_styled(
-            color,
-            StrokeStyle {
-                width,
-                ..StrokeStyle::default()
-            },
-        )
+    /// Keeps only the arc-length fraction from `from` to `to` (each in `0.0..=1.0`) of the
+    /// shape's outline. Both bounds may be reactive and animated.
+    pub fn trim(mut self, from: impl IntoProp<f32>, to: impl IntoProp<f32>) -> Self {
+        self.trim = Some(ShapeTrim {
+            from: from.into_prop(),
+            to: to.into_prop(),
+        });
+
+        self
     }
 
-    /// A line with caps, joins and dashes along the edge, half of it outside.
-    pub fn stroke_styled(mut self, color: impl IntoProp<Color>, style: StrokeStyle) -> Self {
+    /// A line of `width` points along the edge, half of it outside.
+    pub fn stroke(mut self, paint: impl IntoProp<ShapeStyle>, width: impl IntoProp<f32>) -> Self {
+        let width_prop = width.into_prop();
+        let initial_width = width_prop.static_value().copied().unwrap_or(1.0);
+        let style = StrokeStyle::solid(initial_width);
+
         self.stroke = Some(ShapeStroke {
-            color: color.into_prop(),
-            width: style.width,
-            centered: true,
+            paint: paint.into_prop(),
+            width: width_prop,
+            dash_phase: Prop::Value(0.0),
+            alignment: StrokeAlignment::Center,
+            paint_order: StrokePaintOrder::AboveFill,
             style,
         });
 
         self
     }
 
-    /// A line of `width` points inside the edge. A path has no inside to move it to: its line is
-    /// on the edge.
-    pub fn stroke_border(mut self, color: impl IntoProp<Color>, width: impl Number) -> Self {
-        let width = width.to_f32();
-        self.stroke = Some(ShapeStroke {
-            color: color.into_prop(),
-            width,
-            centered: false,
-            style: StrokeStyle {
-                width,
-                ..StrokeStyle::default()
-            },
+    /// A line of `width` points configured with `options`:
+    /// `Circle().stroke(.accent, 4, alignment: .outside, paint_order: .below_fill)` in `elg!`.
+    pub fn stroke_with(
+        self,
+        paint: impl IntoProp<ShapeStyle>,
+        width: impl IntoProp<f32>,
+        options: impl FnOnce(StrokeOptions) -> StrokeOptions,
+    ) -> Self {
+        let options = options(StrokeOptions::default());
+        let width_prop = width.into_prop();
+        let initial_width = width_prop.static_value().copied().unwrap_or(1.0);
+        let mut style = StrokeStyle::solid(initial_width);
+
+        if let Some(cap) = options.cap {
+            style.cap = cap;
+        }
+        if let Some(join) = options.join {
+            style.join = join;
+        }
+        if let Some(limit) = options.miter_limit {
+            style.miter_limit = limit;
+        }
+        if let Some(dash) = options.dash {
+            style.dash = dash;
+        }
+        if let Some(double) = options.double {
+            style.double = double;
+        }
+
+        let alignment = options.alignment.unwrap_or(style.alignment);
+        style.alignment = alignment;
+
+        let dash_phase = options
+            .dash_phase
+            .unwrap_or_else(|| Prop::Value(style.dash_phase));
+        let paint_order = options.paint_order.unwrap_or(StrokePaintOrder::AboveFill);
+
+        let mut shape = self;
+        shape.stroke = Some(ShapeStroke {
+            paint: paint.into_prop(),
+            width: width_prop,
+            dash_phase,
+            alignment,
+            paint_order,
+            style,
         });
+
+        shape
+    }
+
+    /// A line with caps, joins, dashes, and alignment given by `style`.
+    pub fn stroke_styled(mut self, paint: impl IntoProp<ShapeStyle>, style: StrokeStyle) -> Self {
+        let width = Prop::Value(style.width);
+        let dash_phase = Prop::Value(style.dash_phase);
+        let alignment = style.alignment;
+
+        self.stroke = Some(ShapeStroke {
+            paint: paint.into_prop(),
+            width,
+            dash_phase,
+            alignment,
+            paint_order: StrokePaintOrder::AboveFill,
+            style,
+        });
+
+        self
+    }
+
+    /// A line of `width` points inside the edge.
+    pub fn stroke_border(
+        mut self,
+        paint: impl IntoProp<ShapeStyle>,
+        width: impl IntoProp<f32>,
+    ) -> Self {
+        let width_prop = width.into_prop();
+        let initial_width = width_prop.static_value().copied().unwrap_or(1.0);
+        let style = StrokeStyle::solid(initial_width).alignment(StrokeAlignment::Inside);
+
+        self.stroke = Some(ShapeStroke {
+            paint: paint.into_prop(),
+            width: width_prop,
+            dash_phase: Prop::Value(0.0),
+            alignment: StrokeAlignment::Inside,
+            paint_order: StrokePaintOrder::AboveFill,
+            style,
+        });
+
+        self
+    }
+
+    /// A styled line inside the edge, keeping caps, joins, dashes, and double settings from
+    /// `style`.
+    pub fn stroke_border_styled(
+        mut self,
+        paint: impl IntoProp<ShapeStyle>,
+        mut style: StrokeStyle,
+    ) -> Self {
+        style.alignment = StrokeAlignment::Inside;
+        let width = Prop::Value(style.width);
+        let dash_phase = Prop::Value(style.dash_phase);
+
+        self.stroke = Some(ShapeStroke {
+            paint: paint.into_prop(),
+            width,
+            dash_phase,
+            alignment: StrokeAlignment::Inside,
+            paint_order: StrokePaintOrder::AboveFill,
+            style,
+        });
+
+        self
+    }
+
+    /// Sets where the stroke sits relative to the outline (`Inside`, `Center`, or `Outside`).
+    pub fn stroke_alignment(mut self, alignment: impl Into<StrokeAlignment>) -> Self {
+        let alignment = alignment.into();
+
+        if let Some(stroke) = &mut self.stroke {
+            stroke.alignment = alignment;
+            stroke.style.alignment = alignment;
+        }
+
+        self
+    }
+
+    /// Sets a reactive or animated stroke width in points on an existing stroke.
+    pub fn stroke_width(mut self, width: impl IntoProp<f32>) -> Self {
+        if let Some(stroke) = &mut self.stroke {
+            stroke.width = width.into_prop();
+        }
+
+        self
+    }
+
+    /// Sets a reactive or animated dash phase in points on an existing stroke.
+    pub fn dash_phase(mut self, phase: impl IntoProp<f32>) -> Self {
+        if let Some(stroke) = &mut self.stroke {
+            stroke.dash_phase = phase.into_prop();
+        }
+
+        self
+    }
+
+    /// Sets whether the stroke paints above or below the shape's fill.
+    pub fn paint_order(mut self, order: impl Into<StrokePaintOrder>) -> Self {
+        let order = order.into();
+
+        if let Some(stroke) = &mut self.stroke {
+            stroke.paint_order = order;
+        }
+
+        self
+    }
+
+    /// Concentrically expands (or shrinks when negative) the shape's outline by `offset` points.
+    pub(crate) fn outset(mut self, offset: impl IntoProp<f32>) -> Self {
+        self.outset = Some(offset.into_prop());
 
         self
     }
@@ -234,21 +484,56 @@ impl IntoShape for Circle {
     }
 }
 
-/// Filling and stroking, for anything that is a shape.
+/// Filling, trimming, and stroking, for anything that is a shape.
 #[crate::dot_helpers]
 pub trait ShapeExt: IntoShape + Sized {
     fn fill(self, style: impl IntoProp<ShapeStyle>) -> Shape {
         self.into_shape().fill(style)
     }
 
-    fn stroke(self, color: impl IntoProp<Color>, width: impl Number) -> Shape {
-        let width = width.to_f32();
-        self.into_shape().stroke(color, width)
+    fn trim(self, from: impl IntoProp<f32>, to: impl IntoProp<f32>) -> Shape {
+        self.into_shape().trim(from, to)
     }
 
-    fn stroke_border(self, color: impl IntoProp<Color>, width: impl Number) -> Shape {
-        let width = width.to_f32();
-        self.into_shape().stroke_border(color, width)
+    fn stroke(self, paint: impl IntoProp<ShapeStyle>, width: impl IntoProp<f32>) -> Shape {
+        self.into_shape().stroke(paint, width)
+    }
+
+    fn stroke_with(
+        self,
+        paint: impl IntoProp<ShapeStyle>,
+        width: impl IntoProp<f32>,
+        options: impl FnOnce(StrokeOptions) -> StrokeOptions,
+    ) -> Shape {
+        self.into_shape().stroke_with(paint, width, options)
+    }
+
+    fn stroke_styled(self, paint: impl IntoProp<ShapeStyle>, style: StrokeStyle) -> Shape {
+        self.into_shape().stroke_styled(paint, style)
+    }
+
+    fn stroke_border(self, paint: impl IntoProp<ShapeStyle>, width: impl IntoProp<f32>) -> Shape {
+        self.into_shape().stroke_border(paint, width)
+    }
+
+    fn stroke_border_styled(self, paint: impl IntoProp<ShapeStyle>, style: StrokeStyle) -> Shape {
+        self.into_shape().stroke_border_styled(paint, style)
+    }
+
+    fn stroke_alignment(self, alignment: impl Into<StrokeAlignment>) -> Shape {
+        self.into_shape().stroke_alignment(alignment)
+    }
+
+    fn stroke_width(self, width: impl IntoProp<f32>) -> Shape {
+        self.into_shape().stroke_width(width)
+    }
+
+    fn dash_phase(self, phase: impl IntoProp<f32>) -> Shape {
+        self.into_shape().dash_phase(phase)
+    }
+
+    fn paint_order(self, order: impl Into<StrokePaintOrder>) -> Shape {
+        self.into_shape().paint_order(order)
     }
 }
 
@@ -290,6 +575,36 @@ pub(crate) fn shape_outline(kind: &ShapeKind, frame: Rect) -> (Rect, CornerRadii
             (rect, CornerRadii::all(d / 2.0))
         }
     }
+}
+
+/// Concentrically expands `rect` and non-zero `radii` by `delta` (negative `delta` insets).
+fn adjust_outline(rect: Rect, radii: CornerRadii, delta: f32) -> (Rect, CornerRadii) {
+    if delta == 0.0 || !delta.is_finite() {
+        return (rect, radii);
+    }
+
+    let raw_max = if rect.width.is_finite() && rect.height.is_finite() {
+        (rect.width.min(rect.height) / 2.0).max(0.0)
+    } else {
+        0.0
+    };
+    let adjust = |radius: f32| {
+        if radius.is_finite() && radius > 0.0 {
+            (radius.min(raw_max) + delta).max(0.0)
+        } else {
+            0.0
+        }
+    };
+
+    (
+        rect.inset(-delta),
+        CornerRadii {
+            top_left: adjust(radii.top_left),
+            top_right: adjust(radii.top_right),
+            bottom_right: adjust(radii.bottom_right),
+            bottom_left: adjust(radii.bottom_left),
+        },
+    )
 }
 
 /// Whether `point` is inside a rounded rectangle. Each radius is at most half the shorter side, so
@@ -348,7 +663,8 @@ fn outline_contains(rect: Rect, radii: CornerRadii, point: Point) -> bool {
         && in_corner(radii.bottom_left, rect.x, rect.max_y())
 }
 
-/// A rounded rectangle as a path, with a radius per corner.
+/// A rounded rectangle as a path, with a radius per corner. Starts at the top edge and runs
+/// clockwise (for a circle, 12 o'clock clockwise).
 fn rounded_rect_path(r: Rect, radii: CornerRadii) -> Path {
     const KAPPA: f32 = 0.552_284_8;
 
@@ -506,6 +822,36 @@ impl AreaCache {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct StrokeKey {
+    size: Size,
+    trim: Option<(f32, f32)>,
+    width: f32,
+    dash_phase: f32,
+    outset: f32,
+}
+
+#[derive(Default)]
+struct StrokeAreaCache {
+    key: Option<StrokeKey>,
+    polygons: Rc<Polygons>,
+}
+
+impl StrokeAreaCache {
+    fn polygons(&mut self, key: StrokeKey, make: impl FnOnce() -> Polygons) -> Rc<Polygons> {
+        if self.key != Some(key) {
+            self.polygons = Rc::new(make());
+            self.key = Some(key);
+        }
+
+        self.polygons.clone()
+    }
+
+    fn clear(&mut self) {
+        self.key = None;
+    }
+}
+
 /// The mask that a path shape makes for its frame, kept for the size and scale it was made for, as
 /// the same path is drawn again each frame.
 #[derive(Default)]
@@ -554,6 +900,7 @@ impl ShapeKind {
         Some(PathCommand {
             polygons,
             bounds,
+            paint_bounds: None,
             scale: 1.0,
             offset: Point::new(frame.x, frame.y),
             fill: ShapeStyle::Color(Color::WHITE),
@@ -581,12 +928,21 @@ impl ShapeKind {
     }
 }
 
-/// What a shape drawn through paths is made of, for a frame size and a scale.
-struct PaintGeometry {
+#[derive(Clone, Copy, PartialEq)]
+struct GeometryKey {
     size: Size,
     scale: f32,
+    trim: Option<(f32, f32)>,
+    stroke_width: f32,
+    dash_phase: f32,
+    outset: f32,
+}
+
+/// What a shape drawn through paths is made of, for a frame size, scale, and animated stroke state.
+struct PaintGeometry {
+    key: GeometryKey,
     fill: Option<(Arc<Vec<Polyline>>, Rect)>,
-    stroke: Option<(Arc<Vec<Polyline>>, Rect)>,
+    stroke: Option<(Arc<Vec<Polyline>>, Rect, Option<Rect>)>,
 }
 
 struct ShapeElement {
@@ -594,13 +950,25 @@ struct ShapeElement {
     /// Whether the shape was given a fill.
     filled: bool,
     stroke: Option<ShapeStroke>,
-    /// What it is filled with, once it has been told. Colours glide when they are set in an
-    /// animation.
+    /// What it is filled with, once it has been told.
     fill: Animated<ShapeStyle>,
     fill_set: bool,
-    stroke_color: Animated<Color>,
+    stroke_paint: Animated<ShapeStyle>,
+    stroke_paint_set: bool,
+    stroke_width: Animated<f32>,
+    stroke_width_set: bool,
+    dash_phase: Animated<f32>,
+    dash_phase_set: bool,
+    trimmed: bool,
+    trim_from: Animated<f32>,
+    trim_from_set: bool,
+    trim_to: Animated<f32>,
+    trim_to_set: bool,
+    has_outset: bool,
+    outset: Animated<f32>,
+    outset_set: bool,
     fill_area: AreaCache,
-    stroke_area: AreaCache,
+    stroke_area: StrokeAreaCache,
     geometry: Option<PaintGeometry>,
 }
 
@@ -637,71 +1005,201 @@ fn command_polygons(polygons: &Polygons) -> Option<(Arc<Vec<Polyline>>, Rect)> {
     Some((Arc::new(lines), Rect::new(x0, y0, x1 - x0, y1 - y0)))
 }
 
+/// Builds the stroked polygons of a shape in local coordinates (origin at `(0, 0)`), returning the
+/// polygons and an optional gradient anchor box covering the untrimmed shape outline.
+fn build_stroke_polygons(
+    kind: &ShapeKind,
+    local: Rect,
+    outset: f32,
+    trim: Option<(f32, f32)>,
+    style: &StrokeStyle,
+    tolerance: f32,
+) -> (Polygons, Option<Rect>) {
+    if !(style.width > 0.0 && style.width.is_finite()) {
+        return (Vec::new(), None);
+    }
+
+    let outer_reach = match style.alignment {
+        StrokeAlignment::Inside => 0.0,
+        StrokeAlignment::Center => style.width * 0.5,
+        StrokeAlignment::Outside => style.width,
+    };
+
+    if matches!(kind, ShapeKind::Path(_)) {
+        let base = shape_path(kind, local);
+        let paint_bounds = trim.map(|_| base.bounds().outset(outer_reach));
+        let line = match trim {
+            Some((from, to)) => base.trimmed(from, to),
+            None => base,
+        };
+
+        return (
+            polygons_with(&line.stroked(style, tolerance), tolerance),
+            paint_bounds,
+        );
+    }
+
+    let (raw_rect, raw_radii) = shape_outline(kind, local);
+    let (rect, radii) = adjust_outline(raw_rect, raw_radii, outset);
+    if !drawable(rect) {
+        return (Vec::new(), None);
+    }
+
+    let paint_bounds = adjust_outline(rect, radii, outer_reach).0;
+    let stroke_at = |delta: f32, width: f32, out: &mut Polygons| {
+        let (mid_rect, mid_radii) = adjust_outline(rect, radii, delta);
+        if !drawable(mid_rect) {
+            if trim.is_none() && style.alignment == StrokeAlignment::Inside && style.dash.is_empty()
+            {
+                out.extend(polygons_with(&rounded_rect_path(rect, radii), tolerance));
+            }
+            return;
+        }
+        let mut line = rounded_rect_path(mid_rect, mid_radii);
+        if let Some((from, to)) = trim {
+            line = line.trimmed(from, to);
+        }
+        let band_style = StrokeStyle {
+            width,
+            alignment: StrokeAlignment::Center,
+            double: false,
+            ..style.clone()
+        };
+        out.extend(polygons_with(
+            &line.stroked(&band_style, tolerance),
+            tolerance,
+        ));
+    };
+
+    let mut polygons = Vec::new();
+    if style.double {
+        let band = style.width / 3.0;
+        let half_band = band * 0.5;
+        let (delta_outer, delta_inner) = match style.alignment {
+            StrokeAlignment::Inside => (-half_band, -(style.width - half_band)),
+            StrokeAlignment::Center => (
+                style.width * 0.5 - half_band,
+                -(style.width * 0.5 - half_band),
+            ),
+            StrokeAlignment::Outside => (style.width - half_band, half_band),
+        };
+        stroke_at(delta_outer, band, &mut polygons);
+        stroke_at(delta_inner, band, &mut polygons);
+    } else {
+        let delta = match style.alignment {
+            StrokeAlignment::Inside => -style.width * 0.5,
+            StrokeAlignment::Center => 0.0,
+            StrokeAlignment::Outside => style.width * 0.5,
+        };
+        stroke_at(delta, style.width, &mut polygons);
+    }
+
+    (polygons, Some(paint_bounds))
+}
+
 impl ShapeElement {
-    /// Whether it is drawn through paths: paths, and dashed lines of any shape.
-    fn uses_path(&self) -> bool {
+    fn is_animating(&self) -> bool {
+        self.fill.animating()
+            || self.stroke_paint.animating()
+            || self.stroke_width.animating()
+            || self.dash_phase.animating()
+            || self.trim_from.animating()
+            || self.trim_to.animating()
+            || self.outset.animating()
+    }
+
+    fn current_outset(&self) -> f32 {
+        if self.has_outset {
+            let value = self.outset.current();
+            if value.is_finite() { value } else { 0.0 }
+        } else {
+            0.0
+        }
+    }
+
+    fn current_trim(&self) -> Option<(f32, f32)> {
+        if !self.trimmed {
+            return None;
+        }
+        let from = self.trim_from.current();
+        let to = self.trim_to.current();
+        if from.is_nan() || to.is_nan() {
+            return Some((0.0, 0.0));
+        }
+        let from = from.clamp(0.0, 1.0);
+        let to = to.clamp(0.0, 1.0);
+        if from <= 0.0 && to >= 1.0 {
+            None
+        } else {
+            Some((from, to))
+        }
+    }
+
+    fn effective_stroke_style(&self) -> Option<StrokeStyle> {
+        let stroke = self.stroke.as_ref()?;
+        let width = self.stroke_width.current();
+        let dash_phase = self.dash_phase.current();
+
+        Some(StrokeStyle {
+            width,
+            dash_phase,
+            alignment: stroke.alignment,
+            ..stroke.style.clone()
+        })
+    }
+
+    /// Whether it is drawn through paths: path shapes, trimmed outlines, dashed strokes, or
+    /// gradient/backdrop strokes.
+    fn uses_path(&self, stroke_paint: &ShapeStyle, trim: Option<(f32, f32)>) -> bool {
         matches!(self.kind, ShapeKind::Path(_))
-            || self
-                .stroke
-                .as_ref()
-                .is_some_and(|s| !s.style.dash.is_empty())
+            || trim.is_some()
+            || self.stroke.as_ref().is_some_and(|stroke| {
+                !stroke.style.dash.is_empty() || !matches!(stroke_paint, ShapeStyle::Color(_))
+            })
     }
 
     /// The polygons of the fill and of the line, flattened finely enough for `scale`.
     fn geometry(&mut self, size: Size, scale: f32) -> &PaintGeometry {
-        let current = self
-            .geometry
-            .as_ref()
-            .is_some_and(|g| g.size == size && g.scale == scale);
+        let trim = self.current_trim();
+        let stroke_width = self.stroke_width.current();
+        let dash_phase = self.dash_phase.current();
+        let outset = self.current_outset();
+        let key = GeometryKey {
+            size,
+            scale,
+            trim,
+            stroke_width,
+            dash_phase,
+            outset,
+        };
+        let current = self.geometry.as_ref().is_some_and(|g| g.key == key);
 
         if !current {
             let tolerance = FLATTEN_TOLERANCE / scale.max(0.25);
             let local = Rect::new(0.0, 0.0, size.width, size.height);
-            let outline = shape_path(&self.kind, local);
 
-            let fill = matches!(self.kind, ShapeKind::Path(_))
-                .then(|| command_polygons(&polygons_with(&outline, tolerance)))
-                .flatten();
+            let fill = if matches!(self.kind, ShapeKind::Path(_)) || trim.is_some() {
+                let mut outline = shape_path(&self.kind, local);
+                if let Some((from, to)) = trim {
+                    outline = outline.trimmed(from, to);
+                }
+                command_polygons(&polygons_with(&outline, tolerance))
+            } else {
+                None
+            };
 
-            let stroke = self.stroke.as_ref().and_then(|stroke| {
-                let line = self.line_path(stroke, &outline, local);
+            let stroke = self.effective_stroke_style().and_then(|style| {
+                let (polygons, paint_bounds) =
+                    build_stroke_polygons(&self.kind, local, outset, trim, &style, tolerance);
+                let (polygons, bounds) = command_polygons(&polygons)?;
 
-                command_polygons(&polygons_with(
-                    &line.stroked(&stroke.style, tolerance),
-                    tolerance,
-                ))
+                Some((polygons, bounds, paint_bounds))
             });
 
-            self.geometry = Some(PaintGeometry {
-                size,
-                scale,
-                fill,
-                stroke,
-            });
+            self.geometry = Some(PaintGeometry { key, fill, stroke });
         }
 
         self.geometry.as_ref().expect("made above")
-    }
-
-    /// The path the line follows: the outline, or inside it for a line inside the edge.
-    fn line_path(&self, stroke: &ShapeStroke, outline: &Path, local: Rect) -> Path {
-        if stroke.centered || matches!(self.kind, ShapeKind::Path(_)) {
-            return outline.clone();
-        }
-
-        let (rect, radii) = shape_outline(&self.kind, local);
-        let half = stroke.width / 2.0;
-        let shrink = |r: f32| if r > 0.0 { (r - half).max(0.0) } else { 0.0 };
-
-        rounded_rect_path(
-            rect.inset(half),
-            CornerRadii {
-                top_left: shrink(radii.top_left),
-                top_right: shrink(radii.top_right),
-                bottom_right: shrink(radii.bottom_right),
-                bottom_left: shrink(radii.bottom_left),
-            },
-        )
     }
 
     /// What it is filled with now: clear until it has been told.
@@ -713,84 +1211,108 @@ impl ShapeElement {
         }
     }
 
+    fn shown_stroke_paint(&self) -> ShapeStyle {
+        if self.stroke_paint_set {
+            self.stroke_paint.current()
+        } else {
+            ShapeStyle::Color(Color::CLEAR)
+        }
+    }
+
     fn paint_paths(&mut self, frame: Rect, list: &mut DisplayList) {
         let fill = self.shown_fill();
-        let stroke_color = self.stroke_color.current();
+        let stroke_paint = self.shown_stroke_paint();
+        let trim = self.current_trim();
         let is_path = matches!(self.kind, ShapeKind::Path(_));
         let rule = match &self.kind {
             ShapeKind::Path(source) => source.rule,
             _ => FillRule::NonZero,
         };
+        let paint_order = self
+            .stroke
+            .as_ref()
+            .map_or(StrokePaintOrder::AboveFill, |s| s.paint_order);
         let kind = self.kind.clone();
         let origin = Point::new(frame.x, frame.y);
         let geometry = self.geometry(frame.size(), list.scale);
 
-        if is_path {
-            if let Some((polygons, bounds)) = &geometry.fill
-                && !is_clear(&fill)
-            {
-                list.commands.push(Command::Path(PathCommand {
+        let fill_cmd = if is_clear(&fill) {
+            None
+        } else if is_path || trim.is_some() {
+            geometry.fill.as_ref().map(|(polygons, bounds)| {
+                Command::Path(PathCommand {
                     polygons: polygons.clone(),
                     bounds: *bounds,
+                    paint_bounds: None,
                     scale: 1.0,
                     offset: origin,
                     fill,
                     rule,
-                }));
-            }
-        } else if !is_clear(&fill) {
+                })
+            })
+        } else {
             let (rect, radii) = shape_outline(&kind, frame);
 
-            list.commands.push(Command::Rect(RectCommand {
+            Some(Command::Rect(RectCommand {
                 rect,
                 radii,
                 fill,
                 border: Color::CLEAR,
                 border_width: 0.0,
-            }));
-        }
+            }))
+        };
 
-        if let Some((polygons, bounds)) = &geometry.stroke {
-            list.commands.push(Command::Path(PathCommand {
-                polygons: polygons.clone(),
-                bounds: *bounds,
-                scale: 1.0,
-                offset: origin,
-                fill: ShapeStyle::Color(stroke_color),
-                rule: FillRule::NonZero,
-            }));
+        let stroke_cmd = if is_clear(&stroke_paint) {
+            None
+        } else {
+            geometry
+                .stroke
+                .as_ref()
+                .map(|(polygons, bounds, paint_bounds)| {
+                    Command::Path(PathCommand {
+                        polygons: polygons.clone(),
+                        bounds: *bounds,
+                        paint_bounds: *paint_bounds,
+                        scale: 1.0,
+                        offset: origin,
+                        fill: stroke_paint,
+                        rule: FillRule::NonZero,
+                    })
+                })
+        };
+
+        match paint_order {
+            StrokePaintOrder::AboveFill => {
+                list.commands.extend(fill_cmd);
+                list.commands.extend(stroke_cmd);
+            }
+            StrokePaintOrder::BelowFill => {
+                list.commands.extend(stroke_cmd);
+                list.commands.extend(fill_cmd);
+            }
         }
     }
 
     fn hit_stroke_path(&mut self, point: Point, frame: Rect) -> bool {
-        let Some(stroke) = &self.stroke else {
+        let Some(style) = self.effective_stroke_style() else {
             return false;
         };
 
         let local = Rect::new(0.0, 0.0, frame.width, frame.height);
+        let trim = self.current_trim();
+        let outset = self.current_outset();
+        let key = StrokeKey {
+            size: frame.size(),
+            trim,
+            width: style.width,
+            dash_phase: style.dash_phase,
+            outset,
+        };
         let kind = &self.kind;
-
-        let polygons = self.stroke_area.polygons(frame.size(), || {
-            let mut line = shape_path(kind, local);
-
-            if !stroke.centered && !matches!(kind, ShapeKind::Path(_)) {
-                // Inside the edge: the outline taken in by half the width.
-                let (rect, radii) = shape_outline(kind, local);
-                let half = stroke.width / 2.0;
-                let shrink = |r: f32| if r > 0.0 { (r - half).max(0.0) } else { 0.0 };
-
-                line = rounded_rect_path(
-                    rect.inset(half),
-                    CornerRadii {
-                        top_left: shrink(radii.top_left),
-                        top_right: shrink(radii.top_right),
-                        bottom_right: shrink(radii.bottom_right),
-                        bottom_left: shrink(radii.bottom_left),
-                    },
-                );
-            }
-
-            polygons_of(&line.stroked(&stroke.style, FLATTEN_TOLERANCE))
+        let polygons = self.stroke_area.polygons(key, || {
+            let (polygons, _) =
+                build_stroke_polygons(kind, local, outset, trim, &style, FLATTEN_TOLERANCE);
+            polygons
         });
 
         polygons_contain(
@@ -816,6 +1338,58 @@ fn format_color(color: Color) -> String {
     }
 }
 
+fn describe_style(style: &ShapeStyle) -> String {
+    match style {
+        ShapeStyle::Color(color) => format_color(*color),
+        ShapeStyle::Linear(_) => "linear gradient".to_owned(),
+        ShapeStyle::Radial(_) => "radial gradient".to_owned(),
+        ShapeStyle::Elliptical(_) => "elliptical gradient".to_owned(),
+        ShapeStyle::Angular(_) => "angular gradient".to_owned(),
+        ShapeStyle::Backdrop(_) => "backdrop".to_owned(),
+    }
+}
+
+fn push_rect_stroke(
+    commands: &mut Vec<Command>,
+    rect: Rect,
+    radii: CornerRadii,
+    stroke_color: Color,
+    width: f32,
+    alignment: StrokeAlignment,
+    double: bool,
+) {
+    if !(width > 0.0 && width.is_finite()) || stroke_color.a <= 0.0 {
+        return;
+    }
+
+    let outer_delta = match alignment {
+        StrokeAlignment::Inside => 0.0,
+        StrokeAlignment::Center => width * 0.5,
+        StrokeAlignment::Outside => width,
+    };
+
+    let mut emit_band = |delta: f32, band_width: f32| {
+        let (band_rect, band_radii) = adjust_outline(rect, radii, delta);
+        if drawable(band_rect) {
+            commands.push(Command::Rect(RectCommand {
+                rect: band_rect,
+                radii: band_radii,
+                fill: ShapeStyle::Color(Color::CLEAR),
+                border: stroke_color,
+                border_width: band_width,
+            }));
+        }
+    };
+
+    if double {
+        let band = width / 3.0;
+        emit_band(outer_delta, band);
+        emit_band(outer_delta - 2.0 * band, band);
+    } else {
+        emit_band(outer_delta, width);
+    }
+}
+
 impl ElementKind for ShapeElement {
     fn name(&self) -> &'static str {
         "Shape"
@@ -833,32 +1407,33 @@ impl ElementKind for ShapeElement {
             ShapeKind::Path(_) => "Path".to_owned(),
         };
 
-        if self.fill.animating() || self.stroke_color.animating() {
+        if self.is_animating() {
             out.badges.animating = true;
         }
 
         if self.filled {
-            match self.fill.current() {
-                ShapeStyle::Color(color) => {
-                    out.property("fill", format_color(color));
-                    out.swatch("fill", color);
-                }
-                ShapeStyle::Linear(_) => out.property("fill", "linear gradient"),
-                ShapeStyle::Radial(_) => out.property("fill", "radial gradient"),
-                ShapeStyle::Elliptical(_) => out.property("fill", "elliptical gradient"),
-                ShapeStyle::Angular(_) => out.property("fill", "angular gradient"),
-                ShapeStyle::Backdrop(_) => out.property("fill", "backdrop"),
+            let fill = self.fill.current();
+            out.property("fill", describe_style(&fill));
+            if let ShapeStyle::Color(color) = fill {
+                out.swatch("fill", color);
             }
         }
 
-        if let Some(stroke) = &self.stroke {
-            let color = self.stroke_color.current();
-            out.metrics.border_width = Some(stroke.style.width);
+        if self.stroke.is_some() {
+            let paint = self.stroke_paint.current();
+            let width = self.stroke_width.current();
+            out.metrics.border_width = Some(width);
             out.property(
                 "stroke",
-                format!("{} ({:.1} px)", format_color(color), stroke.style.width),
+                format!("{} ({:.1} px)", describe_style(&paint), width),
             );
-            out.swatch("stroke", color);
+            if let ShapeStyle::Color(color) = paint {
+                out.swatch("stroke", color);
+            }
+        }
+
+        if let Some((from, to)) = self.current_trim() {
+            out.property("trim", format!("{from:.2}..{to:.2}"));
         }
     }
 
@@ -875,19 +1450,25 @@ impl ElementKind for ShapeElement {
             return;
         }
 
-        list.animating |= self.fill.animating() || self.stroke_color.animating();
+        list.animating |= self.is_animating();
 
-        if self.uses_path() {
+        let trim = self.current_trim();
+        let stroke_paint = self.shown_stroke_paint();
+
+        if self.uses_path(&stroke_paint, trim) {
             self.paint_paths(frame, list);
 
             return;
         }
 
-        let (rect, radii) = shape_outline(&self.kind, frame);
+        let (raw_rect, raw_radii) = shape_outline(&self.kind, frame);
+        let (rect, radii) = adjust_outline(raw_rect, raw_radii, self.current_outset());
+        if !drawable(rect) {
+            return;
+        }
 
         // A line makes a shape unfilled unless it is filled too.
         let fill = self.shown_fill();
-        let stroke_color = self.stroke_color.current();
 
         let Some(stroke) = &self.stroke else {
             list.commands.push(Command::Rect(RectCommand {
@@ -901,44 +1482,73 @@ impl ElementKind for ShapeElement {
             return;
         };
 
-        if !stroke.centered {
+        let ShapeStyle::Color(stroke_color) = stroke_paint else {
+            return;
+        };
+        let width = self.stroke_width.current();
+        let alignment = stroke.alignment;
+        let paint_order = stroke.paint_order;
+        let double = stroke.style.double;
+
+        if alignment == StrokeAlignment::Inside
+            && paint_order == StrokePaintOrder::AboveFill
+            && !double
+        {
+            let (border, border_width) = if width > 0.0 && width.is_finite() {
+                (stroke_color, width)
+            } else {
+                (Color::CLEAR, 0.0)
+            };
+
             list.commands.push(Command::Rect(RectCommand {
                 rect,
                 radii,
                 fill,
-                border: stroke_color,
-                border_width: stroke.width,
+                border,
+                border_width,
             }));
 
             return;
         }
 
-        // On the edge: the line straddles it, so it is a border of a rectangle grown by half.
-        if !is_clear(&fill) {
-            list.commands.push(Command::Rect(RectCommand {
-                rect,
-                radii,
-                fill,
-                border: Color::CLEAR,
-                border_width: 0.0,
-            }));
+        let push_fill = |commands: &mut Vec<Command>| {
+            if !is_clear(&fill) {
+                commands.push(Command::Rect(RectCommand {
+                    rect,
+                    radii,
+                    fill: fill.clone(),
+                    border: Color::CLEAR,
+                    border_width: 0.0,
+                }));
+            }
+        };
+
+        match paint_order {
+            StrokePaintOrder::AboveFill => {
+                push_fill(&mut list.commands);
+                push_rect_stroke(
+                    &mut list.commands,
+                    rect,
+                    radii,
+                    stroke_color,
+                    width,
+                    alignment,
+                    double,
+                );
+            }
+            StrokePaintOrder::BelowFill => {
+                push_rect_stroke(
+                    &mut list.commands,
+                    rect,
+                    radii,
+                    stroke_color,
+                    width,
+                    alignment,
+                    double,
+                );
+                push_fill(&mut list.commands);
+            }
         }
-
-        let half = stroke.width / 2.0;
-        let grow = |r: f32| if r > 0.0 { r + half } else { 0.0 };
-
-        list.commands.push(Command::Rect(RectCommand {
-            rect: rect.inset(-half),
-            radii: CornerRadii {
-                top_left: grow(radii.top_left),
-                top_right: grow(radii.top_right),
-                bottom_right: grow(radii.bottom_right),
-                bottom_left: grow(radii.bottom_left),
-            },
-            fill: ShapeStyle::Color(Color::CLEAR),
-            border: stroke_color,
-            border_width: stroke.width,
-        }));
     }
 
     fn fills_hit_frame(&self) -> bool {
@@ -963,46 +1573,47 @@ impl ElementKind for ShapeElement {
             return false;
         };
 
-        if self.uses_path() {
+        let trim = self.current_trim();
+        let stroke_paint = self.shown_stroke_paint();
+        if self.uses_path(&stroke_paint, trim) || stroke.style.double {
             return self.hit_stroke_path(point, frame);
         }
 
+        let width = self.stroke_width.current();
+        if !(width > 0.0 && width.is_finite()) {
+            return false;
+        }
+
         // A shape with only a line is hit on the line, so that it does not block what it outlines.
-        let (rect, radii) = shape_outline(&self.kind, frame);
-        let outer_grow = if stroke.centered {
-            stroke.width / 2.0
-        } else {
-            0.0
+        let (raw_rect, raw_radii) = shape_outline(&self.kind, frame);
+        let (rect, radii) = adjust_outline(raw_rect, raw_radii, self.current_outset());
+        let (outer_grow, inner_shrink) = match stroke.alignment {
+            StrokeAlignment::Inside => (0.0, width),
+            StrokeAlignment::Center => (width * 0.5, width * 0.5),
+            StrokeAlignment::Outside => (width, 0.0),
         };
-        let inner_shrink = if stroke.centered {
-            stroke.width / 2.0
-        } else {
-            stroke.width
-        };
-        let adjust = |radii: CornerRadii, delta: f32| {
-            let r = |value: f32| {
-                if value > 0.0 {
-                    (value + delta).max(0.0)
-                } else {
-                    0.0
-                }
-            };
+        let (outer_rect, outer_radii) = adjust_outline(rect, radii, outer_grow);
+        let (inner_rect, inner_radii) = adjust_outline(rect, radii, -inner_shrink);
 
-            CornerRadii {
-                top_left: r(radii.top_left),
-                top_right: r(radii.top_right),
-                bottom_right: r(radii.bottom_right),
-                bottom_left: r(radii.bottom_left),
-            }
-        };
-
-        outline_contains(rect.inset(-outer_grow), adjust(radii, outer_grow), point)
-            && !outline_contains(
-                rect.inset(inner_shrink),
-                adjust(radii, -inner_shrink),
-                point,
-            )
+        outline_contains(outer_rect, outer_radii, point)
+            && !outline_contains(inner_rect, inner_radii, point)
     }
+}
+
+fn set_or_glide<T: PartialEq + Interpolate>(
+    slot: &mut Animated<T>,
+    initialized: &mut bool,
+    value: T,
+    animation: Option<&Animation>,
+) -> Change {
+    if !*initialized {
+        slot.set(value, None);
+        *initialized = true;
+
+        return Change::Paint;
+    }
+
+    crate::graphics::effects::glide(slot, value, animation)
 }
 
 impl ViewNode for Shape {
@@ -1010,8 +1621,8 @@ impl ViewNode for Shape {
         crate::view::same_kind(self, other)
     }
 
-    /// Gives the shape its new fill and colour of its line. Its outline and the width and style of the line are not
-    /// bound, and have to be the same, or the shape is made again.
+    /// Updates bound fill, stroke paint, stroke width, dash phase, trim bounds, outset, and static
+    /// stroke settings in place without remounting the element.
     fn update(
         &self,
         old: &dyn ViewNode,
@@ -1022,28 +1633,58 @@ impl ViewNode for Shape {
         let Some(old) = old.as_any().and_then(|old| old.downcast_ref::<Shape>()) else {
             return false;
         };
-        let same_line = match (&self.stroke, &old.stroke) {
-            (Some(one), Some(other)) => {
-                one.width == other.width
-                    && one.centered == other.centered
-                    && one.style == other.style
-            }
-            (None, None) => true,
-            _ => false,
-        };
 
-        if self.kind != old.kind || !same_line || self.fill.is_some() != old.fill.is_some() {
+        if self.kind != old.kind
+            || self.fill.is_some() != old.fill.is_some()
+            || self.stroke.is_some() != old.stroke.is_some()
+            || self.trim.is_some() != old.trim.is_some()
+            || self.outset.is_some() != old.outset.is_some()
+        {
             return false;
+        }
+
+        if let Some(new_stroke) = &self.stroke {
+            let static_changed = old
+                .stroke
+                .as_ref()
+                .is_none_or(|old_stroke| !new_stroke.static_eq(old_stroke));
+
+            if static_changed {
+                let updated = context
+                    .tree()
+                    .update_kind::<ShapeElement>(id, |shape| {
+                        shape.stroke = Some(new_stroke.clone());
+                        shape.geometry = None;
+                        shape.stroke_area.clear();
+
+                        Change::Paint
+                    })
+                    .is_some();
+
+                if !updated {
+                    return false;
+                }
+            }
         }
 
         let filled = self.fill.as_ref().is_none_or(|fill| {
             context.rebind::<ShapeElement, ShapeStyle>(id, "fill", fill.clone())
         });
         let stroked = self.stroke.as_ref().is_none_or(|stroke| {
-            context.rebind::<ShapeElement, Color>(id, "stroke", stroke.color.clone())
+            context.rebind::<ShapeElement, ShapeStyle>(id, "stroke", stroke.paint.clone())
+                && context.rebind::<ShapeElement, f32>(id, "stroke_width", stroke.width.clone())
+                && context.rebind::<ShapeElement, f32>(id, "dash_phase", stroke.dash_phase.clone())
         });
+        let trimmed = self.trim.as_ref().is_none_or(|trim| {
+            context.rebind::<ShapeElement, f32>(id, "trim_from", trim.from.clone())
+                && context.rebind::<ShapeElement, f32>(id, "trim_to", trim.to.clone())
+        });
+        let outset = self
+            .outset
+            .as_ref()
+            .is_none_or(|outset| context.rebind::<ShapeElement, f32>(id, "outset", outset.clone()));
 
-        filled && stroked
+        filled && stroked && trimmed && outset
     }
 
     fn as_any(&self) -> Option<&dyn std::any::Any> {
@@ -1051,15 +1692,39 @@ impl ViewNode for Shape {
     }
 
     fn lower(&self, context: &LowerContext) -> ElementId {
+        let initial_width = self
+            .stroke
+            .as_ref()
+            .and_then(|s| s.width.static_value().copied())
+            .unwrap_or(0.0);
+        let initial_phase = self
+            .stroke
+            .as_ref()
+            .and_then(|s| s.dash_phase.static_value().copied())
+            .unwrap_or(0.0);
+
         let id = context.tree().insert(ShapeElement {
             kind: self.kind.clone(),
             filled: self.fill.is_some(),
             stroke: self.stroke.clone(),
             fill: Animated::new(ShapeStyle::Color(Color::CLEAR)),
             fill_set: false,
-            stroke_color: Animated::new(Color::CLEAR),
+            stroke_paint: Animated::new(ShapeStyle::Color(Color::CLEAR)),
+            stroke_paint_set: false,
+            stroke_width: Animated::new(initial_width),
+            stroke_width_set: false,
+            dash_phase: Animated::new(initial_phase),
+            dash_phase_set: false,
+            trimmed: self.trim.is_some(),
+            trim_from: Animated::new(0.0),
+            trim_from_set: false,
+            trim_to: Animated::new(1.0),
+            trim_to_set: false,
+            has_outset: self.outset.is_some(),
+            outset: Animated::new(0.0),
+            outset_set: false,
             fill_area: AreaCache::default(),
-            stroke_area: AreaCache::default(),
+            stroke_area: StrokeAreaCache::default(),
             geometry: None,
         });
 
@@ -1082,9 +1747,40 @@ impl ViewNode for Shape {
             context.bind_animated_as(
                 id,
                 "stroke",
-                stroke.color.clone(),
-                |shape: &mut ShapeElement, color, animation| {
-                    crate::graphics::effects::glide(&mut shape.stroke_color, color, animation)
+                stroke.paint.clone(),
+                |shape: &mut ShapeElement, paint, animation| {
+                    set_or_glide(
+                        &mut shape.stroke_paint,
+                        &mut shape.stroke_paint_set,
+                        paint,
+                        animation,
+                    )
+                },
+            );
+            context.bind_animated_as(
+                id,
+                "stroke_width",
+                stroke.width.clone(),
+                |shape: &mut ShapeElement, width, animation| {
+                    set_or_glide(
+                        &mut shape.stroke_width,
+                        &mut shape.stroke_width_set,
+                        width,
+                        animation,
+                    )
+                },
+            );
+            context.bind_animated_as(
+                id,
+                "dash_phase",
+                stroke.dash_phase.clone(),
+                |shape: &mut ShapeElement, phase, animation| {
+                    set_or_glide(
+                        &mut shape.dash_phase,
+                        &mut shape.dash_phase_set,
+                        phase,
+                        animation,
+                    )
                 },
             );
         } else if self.fill.is_none() {
@@ -1094,6 +1790,41 @@ impl ViewNode for Shape {
             });
 
             context.bind_animated(id, foreground, set_fill);
+        }
+
+        if let Some(trim) = &self.trim {
+            context.bind_animated_as(
+                id,
+                "trim_from",
+                trim.from.clone(),
+                |shape: &mut ShapeElement, from, animation| {
+                    set_or_glide(
+                        &mut shape.trim_from,
+                        &mut shape.trim_from_set,
+                        from,
+                        animation,
+                    )
+                },
+            );
+            context.bind_animated_as(
+                id,
+                "trim_to",
+                trim.to.clone(),
+                |shape: &mut ShapeElement, to, animation| {
+                    set_or_glide(&mut shape.trim_to, &mut shape.trim_to_set, to, animation)
+                },
+            );
+        }
+
+        if let Some(outset) = &self.outset {
+            context.bind_animated_as(
+                id,
+                "outset",
+                outset.clone(),
+                |shape: &mut ShapeElement, offset, animation| {
+                    set_or_glide(&mut shape.outset, &mut shape.outset_set, offset, animation)
+                },
+            );
         }
 
         id
@@ -1115,6 +1846,7 @@ pub(crate) fn fill_command(
     Some(Command::Path(PathCommand {
         polygons,
         bounds,
+        paint_bounds: None,
         scale: 1.0,
         offset: origin,
         fill,
@@ -1127,7 +1859,7 @@ pub(crate) fn fill_command(
 pub(crate) fn stroke_command(
     path: &Path,
     style: &StrokeStyle,
-    color: Color,
+    paint: ShapeStyle,
     origin: Point,
     scale: f32,
 ) -> Option<Command> {
@@ -1138,9 +1870,10 @@ pub(crate) fn stroke_command(
     Some(Command::Path(PathCommand {
         polygons,
         bounds,
+        paint_bounds: None,
         scale: 1.0,
         offset: origin,
-        fill: ShapeStyle::Color(color),
+        fill: paint,
         rule: FillRule::NonZero,
     }))
 }

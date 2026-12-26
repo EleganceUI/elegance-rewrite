@@ -162,6 +162,9 @@ pub struct PathCommand {
     pub polygons: Arc<Vec<Polyline>>,
     /// A rectangle that contains the polygons.
     pub bounds: Rect,
+    /// Optional coordinate box in path coordinates for resolving gradients. Uses [`bounds`](Self::bounds)
+    /// when `None`, so trimmed strokes can anchor gradients to the full untrimmed shape outline.
+    pub paint_bounds: Option<Rect>,
     /// Scale from path coordinates to points.
     pub scale: f32,
     /// Where the path's origin goes.
@@ -176,6 +179,7 @@ impl PartialEq for PathCommand {
     fn eq(&self, other: &Self) -> bool {
         (Arc::ptr_eq(&self.polygons, &other.polygons) || self.polygons == other.polygons)
             && self.bounds == other.bounds
+            && self.paint_bounds == other.paint_bounds
             && self.scale == other.scale
             && self.offset == other.offset
             && self.fill == other.fill
