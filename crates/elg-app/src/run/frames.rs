@@ -483,10 +483,17 @@ impl Run<'_> {
     pub(super) fn request_for(&mut self, index: usize, id: WindowId) -> Option<FrameRequest> {
         elg_core::elg_zone!("frame request");
 
-        let (pixel_size, scale, dark_mode) = {
+        let (pixel_size, scale, dark_mode, reduced_motion, text_scale, safe_area_insets) = {
             let window = self.platform().window(id)?;
 
-            (window.pixel_size(), window.scale(), window.dark_mode())
+            (
+                window.pixel_size(),
+                window.scale(),
+                window.dark_mode(),
+                window.reduced_motion(),
+                window.text_scale(),
+                window.safe_area_insets(),
+            )
         };
 
         let scale = if scale.is_finite() && scale > 0.0 {
@@ -497,12 +504,15 @@ impl Run<'_> {
 
         // A popup is drawn at the size it was put at, whether the window system has made it that
         // size yet or not.
-        let pixel_size = match &self.live[index].popup {
+        let (pixel_size, safe_area_insets) = match &self.live[index].popup {
             Some(popup) => (
-                (popup.frame.2 * scale - 0.01).ceil().max(1.0) as u32,
-                (popup.frame.3 * scale - 0.01).ceil().max(1.0) as u32,
+                (
+                    (popup.frame.2 * scale - 0.01).ceil().max(1.0) as u32,
+                    (popup.frame.3 * scale - 0.01).ceil().max(1.0) as u32,
+                ),
+                elg_geometry::SafeAreaInsets::ZERO,
             ),
-            None => pixel_size,
+            None => (pixel_size, safe_area_insets),
         };
 
         Some(FrameRequest {
@@ -513,6 +523,9 @@ impl Run<'_> {
             time: seconds_now(),
             fonts: self.app.fonts.borrow().clone(),
             dark_mode,
+            reduced_motion,
+            text_scale,
+            safe_area_insets,
             fewer_effects: self
                 .thread
                 .as_ref()

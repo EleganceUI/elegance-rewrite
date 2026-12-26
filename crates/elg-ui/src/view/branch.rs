@@ -298,9 +298,8 @@ fn switch(
     let lowered = scope.run(|| view.lower(context));
     let element = tree.with_transition(lowered, Transition::opacity());
 
-    tree.transition_in(element, animation.as_deref());
-
     tree.attach(holder, element);
+    tree.transition_in(element, animation.as_deref());
     tree.invalidate_layout(holder);
 
     let mut shown = shown.borrow_mut();

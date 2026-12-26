@@ -439,6 +439,9 @@ fn run() -> Result<(), String> {
             | Event::FocusChanged { window: w, .. }
             | Event::VisibilityChanged { window: w, .. }
             | Event::DarkModeChanged { window: w, .. }
+            | Event::ReducedMotionChanged { window: w, .. }
+            | Event::TextScaleChanged { window: w, .. }
+            | Event::SafeAreaInsetsChanged { window: w, .. }
             | Event::FullscreenChanged { window: w, .. }
             | Event::MaximizedChanged { window: w, .. }
             | Event::Input { window: w, .. }

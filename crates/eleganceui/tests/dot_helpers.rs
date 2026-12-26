@@ -21,6 +21,9 @@ fn the_helpers_of_the_modifiers_say_the_type_of_each_parameter() {
     target_is::<Prop<Weight>>(view.__elg_dot_font_weight_0());
     target_is::<Prop<Font>>(view.__elg_dot_font_0());
     target_is::<Prop<ColorScheme>>(view.__elg_dot_color_scheme_0());
+    target_is::<Prop<LayoutDirection>>(view.__elg_dot_layout_direction_0());
+    target_is::<Edges>(view.__elg_dot_safe_area_padding_0());
+    target_is::<Edges>(view.__elg_dot_ignores_safe_area_0());
     target_is::<ContentMode>(view.__elg_dot_aspect_ratio_1());
     target_is::<Prop<TruncationMode>>(view.__elg_dot_truncation_mode_0());
     target_is::<Prop<TextAlignment>>(view.__elg_dot_multiline_text_alignment_0());

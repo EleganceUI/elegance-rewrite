@@ -3,8 +3,9 @@
 
 use crate::environment::prop::Number;
 use crate::environment::prop::{IntoProp, Prop};
+use crate::environment::system::{LayoutDirectionKey, SafeAreaInsetsKey};
 use crate::graphics::paint::DisplayList;
-use crate::layout::{Layout, aligned_position};
+use crate::layout::{Layout, aligned_position, aligned_position_in};
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::update::update_only_child;
 use crate::view::{IntoView, LowerContext, View, ViewNode};
@@ -563,7 +564,8 @@ impl ElementKind for PaddingElement {
         proposal: ProposedSize,
     ) {
         if let Some(&content) = layout.children(id).first() {
-            let position = Point::new(bounds.x + self.insets.leading, bounds.y + self.insets.top);
+            let left = self.insets.left(layout.layout_direction());
+            let position = Point::new(bounds.x + left, bounds.y + self.insets.top);
 
             layout.place(content, position, inset(proposal, self.insets));
         }
@@ -810,10 +812,11 @@ impl LayoutModifier for FrameModifier {
     ) {
         let offer = self.content_proposal(proposal);
         let size = content.size_that_fits(layout, offer);
+        let direction = layout.layout_direction();
 
         content.place(
             layout,
-            aligned_position(bounds, size, self.options.alignment),
+            aligned_position_in(bounds, size, self.options.alignment, direction),
             offer,
         );
     }
@@ -1000,10 +1003,11 @@ impl LayoutModifier for FlexibleFrameModifier {
     ) {
         let offer = self.content_proposal(proposal);
         let size = content.size_that_fits(layout, offer);
+        let direction = layout.layout_direction();
 
         content.place(
             layout,
-            aligned_position(bounds, size, self.options.alignment),
+            aligned_position_in(bounds, size, self.options.alignment, direction),
             offer,
         );
     }
@@ -1390,6 +1394,35 @@ pub trait ViewExt: IntoView + Sized {
             content: self.into_view(),
             insets: insets.into_prop(),
         })
+    }
+
+    /// Adds padding matching the window's [`SafeAreaInsetsKey`] on `edges` and consumes those
+    /// safe-area edges for descendants so nested safe-area padding does not double-pad.
+    fn safe_area_padding(self, edges: impl Into<Edges>) -> View {
+        let edges = edges.into();
+        let insets = Prop::from_environment(move |environment| {
+            let safe = environment.get::<SafeAreaInsetsKey>();
+            let direction = environment.get::<LayoutDirectionKey>();
+
+            safe.masked(edges, direction).to_edge_insets(direction)
+        });
+
+        self.ignores_safe_area(edges).padding_insets(insets)
+    }
+
+    /// Zeroes out `edges` from [`SafeAreaInsetsKey`] for this view and its descendants so content
+    /// can extend into those safe-area regions.
+    fn ignores_safe_area(self, edges: impl Into<Edges>) -> View {
+        use crate::environment::environment_ext::EnvironmentExt;
+
+        let edges = edges.into();
+
+        self.environment::<SafeAreaInsetsKey>(Prop::from_environment(move |environment| {
+            let safe = environment.get::<SafeAreaInsetsKey>();
+            let direction = environment.get::<LayoutDirectionKey>();
+
+            safe.ignoring(edges, direction)
+        }))
     }
 
     /// A frame of fixed dimensions, with the content aligned in it.

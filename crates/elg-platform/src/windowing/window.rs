@@ -1,7 +1,9 @@
 //! A winit window and its [`Window`] trait implementation.
 
 use super::access;
-use super::chrome::{background, color_scheme, controls as system_controls, moving};
+use super::chrome::{
+    a11y_prefs, background, color_scheme, controls as system_controls, moving, safe_area,
+};
 use super::monitors;
 use super::popups as popup_window;
 use super::presentation::{cloak, composition, display_clock, live_resize};
@@ -62,6 +64,8 @@ pub(super) struct WinitWindow {
     pub(super) maximized_told: Cell<bool>,
     /// What was last told of whether the window is minimized.
     pub(super) minimized_told: Cell<bool>,
+    /// What was last told of the window's physical safe-area insets.
+    pub(super) safe_area_told: Cell<elg_geometry::SafeAreaInsets>,
     /// Whether the program has started text input in the window.
     pub(super) text_input: Cell<bool>,
     /// What gives the tree of the window to the screen readers of the system.
@@ -202,6 +206,22 @@ impl Window for WinitWindow {
             .theme()
             .map(|theme| theme == winit::window::Theme::Dark)
             .or_else(color_scheme::dark)
+    }
+
+    fn reduced_motion(&self) -> bool {
+        a11y_prefs::reduced_motion()
+    }
+
+    fn text_scale(&self) -> f32 {
+        a11y_prefs::text_scale()
+    }
+
+    fn safe_area_insets(&self) -> elg_geometry::SafeAreaInsets {
+        if self.popup_parent.is_some() {
+            elg_geometry::SafeAreaInsets::ZERO
+        } else {
+            safe_area::insets_of(&self.window)
+        }
     }
 
     fn set_title(&self, title: &str) {

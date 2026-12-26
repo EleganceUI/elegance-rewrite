@@ -36,6 +36,15 @@ pub enum Event {
     /// The person changed the colour scheme of the system for the window: dark is whether it is the dark
     /// one now.
     DarkModeChanged { window: WindowId, dark: bool },
+    /// The person changed the system's reduced-motion preference for the window.
+    ReducedMotionChanged { window: WindowId, reduced: bool },
+    /// The person changed the system's dynamic accessibility text scale factor for the window.
+    TextScaleChanged { window: WindowId, scale: f32 },
+    /// The window's physical safe-area insets (in logical points) changed.
+    SafeAreaInsetsChanged {
+        window: WindowId,
+        insets: elg_geometry::SafeAreaInsets,
+    },
     /// The window is fullscreen now, or is no longer, whoever changed it: the program, the user or
     /// the system. It is told when the platform says so, and only when that differs from what it
     /// last said, so a request that is refused is not answered.

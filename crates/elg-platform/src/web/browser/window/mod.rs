@@ -21,6 +21,9 @@ use web_sys::HtmlCanvasElement;
 /// page by touch, and with no outline when it has the keyboard.
 const CANVAS_STYLE: &str = "display:block;width:100%;height:100%;touch-action:none;outline:none;";
 
+/// Hidden element used to probe CSS `env(safe-area-inset-*)` values via `getComputedStyle`.
+const SAFE_AREA_PROBE_STYLE: &str = "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top,0px);padding-right:env(safe-area-inset-right,0px);padding-bottom:env(safe-area-inset-bottom,0px);padding-left:env(safe-area-inset-left,0px);";
+
 /// What the listeners and the window both know, which is all of what a window is.
 pub(super) struct State {
     pub(super) id: WindowId,
@@ -52,6 +55,12 @@ pub(super) struct State {
     /// until the browser's window loses it. Not `Document::has_focus`, which is false in a tab of a browser that runs
     /// without a window, where presses and keys still come.
     pub(super) page_focused: Cell<bool>,
+    /// Hidden probe element for `env(safe-area-inset-*)` computed styles, if attached.
+    pub(super) safe_area_probe: Option<web_sys::HtmlElement>,
+    /// Most recently reported physical safe-area insets.
+    pub(super) safe_area: Cell<elg_geometry::SafeAreaInsets>,
+    /// Most recently reported root text scale factor.
+    pub(super) text_scale: Cell<f32>,
 }
 
 pub(in crate::web::browser) struct WebWindow {
@@ -163,6 +172,9 @@ pub(in crate::web::browser) fn canvas_handles(id: WindowId) -> Handles {
 impl Drop for WebWindow {
     fn drop(&mut self) {
         self.state.clicks.borrow_mut().forget(self.state.id);
+        if let Some(probe) = &self.state.safe_area_probe {
+            probe.remove();
+        }
         self.state.canvas.remove();
     }
 }
@@ -190,6 +202,13 @@ impl State {
         canvas.set_width(pixels.0);
         canvas.set_height(pixels.1);
 
+        let safe_area_probe = make_safe_area_probe();
+        let initial_safe_area = safe_area_probe
+            .as_ref()
+            .map(read_safe_area_probe)
+            .unwrap_or(elg_geometry::SafeAreaInsets::ZERO);
+        let initial_text_scale = read_root_text_scale();
+
         Self {
             id,
             canvas,
@@ -209,6 +228,9 @@ impl State {
             page_focused: Cell::new(
                 dom::document().is_ok_and(|document| document.has_focus().unwrap_or(false)),
             ),
+            safe_area_probe,
+            safe_area: Cell::new(initial_safe_area),
+            text_scale: Cell::new(initial_text_scale),
         }
     }
 
@@ -293,8 +315,11 @@ impl State {
         self.refresh_keyboard();
     }
 
-    /// Brings the size and the scale in line with the page, and tells of what changed.
-    fn refresh(&self) {
+    /// Brings the size, scale, safe-area insets, and text scale in line with the page, and tells
+    /// of what changed.
+    pub(super) fn refresh(&self) {
+        self.refresh_environment_metrics();
+
         let rect = self.canvas.get_bounding_client_rect();
 
         // A canvas that is hidden or has no room keeps the size it had.
@@ -327,6 +352,26 @@ impl State {
             self.shared.push(Event::Resized {
                 window: self.id,
                 pixel_size: pixels,
+            });
+        }
+    }
+
+    pub(super) fn refresh_environment_metrics(&self) {
+        if let Some(probe) = &self.safe_area_probe {
+            let insets = read_safe_area_probe(probe);
+            if self.safe_area.replace(insets) != insets {
+                self.shared.push(Event::SafeAreaInsetsChanged {
+                    window: self.id,
+                    insets,
+                });
+            }
+        }
+
+        let text_scale = read_root_text_scale();
+        if self.text_scale.replace(text_scale).to_bits() != text_scale.to_bits() {
+            self.shared.push(Event::TextScaleChanged {
+                window: self.id,
+                scale: text_scale,
             });
         }
     }
@@ -374,6 +419,71 @@ pub(super) fn prefers_dark() -> Option<web_sys::MediaQueryList> {
         .flatten()
 }
 
+/// The media query that says whether the person prefers reduced motion.
+pub(super) fn prefers_reduced_motion() -> Option<web_sys::MediaQueryList> {
+    web_sys::window()?
+        .match_media("(prefers-reduced-motion: reduce)")
+        .ok()
+        .flatten()
+}
+
+fn make_safe_area_probe() -> Option<web_sys::HtmlElement> {
+    let document = dom::document().ok()?;
+    let probe: web_sys::HtmlElement = document.create_element("div").ok()?.dyn_into().ok()?;
+    probe.style().set_css_text(SAFE_AREA_PROBE_STYLE);
+    let _ = probe.set_attribute("aria-hidden", "true");
+    let host: web_sys::Node = document
+        .body()
+        .map(Into::into)
+        .or_else(|| document.document_element().map(Into::into))?;
+    host.append_child(&probe).ok()?;
+
+    Some(probe)
+}
+
+fn read_safe_area_probe(probe: &web_sys::HtmlElement) -> elg_geometry::SafeAreaInsets {
+    let Some(window) = web_sys::window() else {
+        return elg_geometry::SafeAreaInsets::ZERO;
+    };
+    let Ok(Some(style)) = window.get_computed_style(probe) else {
+        return elg_geometry::SafeAreaInsets::ZERO;
+    };
+    let px = |prop: &str| {
+        style
+            .get_property_value(prop)
+            .ok()
+            .map_or(0.0, |raw| crate::probe::a11y::parse_css_px(&raw))
+    };
+
+    elg_geometry::SafeAreaInsets::new(
+        px("padding-top"),
+        px("padding-left"),
+        px("padding-bottom"),
+        px("padding-right"),
+    )
+    .sanitized()
+}
+
+fn read_root_text_scale() -> f32 {
+    let Some(window) = web_sys::window() else {
+        return 1.0;
+    };
+    let Some(root) = window
+        .document()
+        .and_then(|document| document.document_element())
+    else {
+        return 1.0;
+    };
+    let Ok(Some(style)) = window.get_computed_style(&root) else {
+        return 1.0;
+    };
+    let Ok(raw) = style.get_property_value("font-size") else {
+        return 1.0;
+    };
+
+    crate::probe::a11y::text_scale_from_root_font_size(crate::probe::a11y::parse_css_px(&raw))
+}
+
 fn css_cursor(cursor: Cursor) -> &'static str {
     match cursor {
         Cursor::Default => "default",
@@ -410,6 +520,18 @@ impl Window for WebWindow {
 
     fn dark_mode(&self) -> Option<bool> {
         prefers_dark().map(|query| query.matches())
+    }
+
+    fn reduced_motion(&self) -> bool {
+        prefers_reduced_motion().is_some_and(|query| query.matches())
+    }
+
+    fn text_scale(&self) -> f32 {
+        self.state.text_scale.get()
+    }
+
+    fn safe_area_insets(&self) -> elg_geometry::SafeAreaInsets {
+        self.state.safe_area.get()
     }
 
     fn current_monitor(&self) -> Option<crate::MonitorInfo> {

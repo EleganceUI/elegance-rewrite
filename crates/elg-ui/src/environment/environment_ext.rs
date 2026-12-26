@@ -1,12 +1,15 @@
 //! Setting a value of the environment for a view and what is inside it.
 
 use crate::environment::prop::{IntoProp, Prop};
+use crate::environment::system::{LayoutDirectionKey, ReducedMotionKey, SafeAreaInsetsKey};
 use crate::environment::{EnvironmentKey, EnvironmentValues};
 use crate::tree::ElementId;
 use crate::view::update::UpdateOutcome;
 use crate::view::{IntoView, LowerContext, View, ViewNode};
-use elg_reactive::State;
-use std::cell::RefCell;
+use elg_geometry::{LayoutDirection, SafeAreaInsets};
+use elg_reactive::{State, effect};
+use std::any::TypeId;
+use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -88,12 +91,66 @@ struct KeyedSlot<K: EnvironmentKey> {
     outside: Rc<RefCell<EnvironmentValues>>,
     environment: EnvironmentValues,
     swapped: State<u64>,
+    target: Rc<Cell<ElementId>>,
+    innermost_tree_flag: Rc<Cell<bool>>,
 }
 
 struct KeyedEnvironment<K: EnvironmentKey> {
     content: View,
     value: Prop<K::Value>,
     _key: PhantomData<K>,
+}
+
+/// Keeps `Tree` element-level layout direction and reduced-motion flags synchronized with
+/// `KeyedEnvironment` overrides so layout passes and transitions see subtree modifiers.
+fn attach_tree_env_sync<K: EnvironmentKey>(
+    context: &LowerContext,
+    environment: &EnvironmentValues,
+    target: Rc<Cell<ElementId>>,
+    innermost: Rc<Cell<bool>>,
+) {
+    let is_direction = TypeId::of::<K>() == TypeId::of::<LayoutDirectionKey>();
+    let is_reduced = TypeId::of::<K>() == TypeId::of::<ReducedMotionKey>();
+
+    if !is_direction && !is_reduced {
+        return;
+    }
+
+    let id = target.get();
+    let is_inner = if is_direction {
+        !context.tree().has_layout_direction(id)
+    } else {
+        !context.tree().has_reduced_motion(id)
+    };
+    innermost.set(is_inner);
+
+    let tree = context.tree().downgrade();
+    let env = environment.clone();
+    let first = Cell::new(true);
+
+    effect(move || {
+        let Some(tree) = tree.upgrade() else {
+            return;
+        };
+
+        if is_direction {
+            let dir = env.get::<LayoutDirectionKey>();
+            let id = target.get();
+            if innermost.get() {
+                let changed = tree.replace_layout_direction(id, Some(dir));
+                if !first.replace(false) && changed {
+                    tree.invalidate_layout_subtree(id);
+                }
+            }
+        } else {
+            let reduced = env.get::<ReducedMotionKey>();
+            let id = target.get();
+            if innermost.get() {
+                tree.replace_reduced_motion(id, Some(reduced));
+            }
+            let _ = first.replace(false);
+        }
+    });
 }
 
 impl<K: EnvironmentKey> ViewNode for KeyedEnvironment<K> {
@@ -120,11 +177,23 @@ impl<K: EnvironmentKey> ViewNode for KeyedEnvironment<K> {
         let id = self
             .content
             .lower(&context.with_environment(environment.clone()));
+        let target = Rc::new(Cell::new(id));
+        let innermost_tree_flag = Rc::new(Cell::new(false));
+
+        attach_tree_env_sync::<K>(
+            context,
+            &environment,
+            target.clone(),
+            innermost_tree_flag.clone(),
+        );
+
         let slot = Rc::new(KeyedSlot::<K> {
             value,
             outside,
             environment,
             swapped,
+            target,
+            innermost_tree_flag,
         });
 
         context.tree().add_component(id, slot);
@@ -166,6 +235,22 @@ impl<K: EnvironmentKey> ViewNode for KeyedEnvironment<K> {
         );
 
         if let UpdateOutcome::Replaced(made) = outcome {
+            slot.target.set(made);
+            if TypeId::of::<K>() == TypeId::of::<LayoutDirectionKey>() {
+                let is_inner = !context.tree().has_layout_direction(made);
+                slot.innermost_tree_flag.set(is_inner);
+                if is_inner {
+                    let dir = slot.environment.get::<LayoutDirectionKey>();
+                    context.tree().replace_layout_direction(made, Some(dir));
+                }
+            } else if TypeId::of::<K>() == TypeId::of::<ReducedMotionKey>() {
+                let is_inner = !context.tree().has_reduced_motion(made);
+                slot.innermost_tree_flag.set(is_inner);
+                if is_inner {
+                    let reduced = slot.environment.get::<ReducedMotionKey>();
+                    context.tree().replace_reduced_motion(made, Some(reduced));
+                }
+            }
             context.tree().add_component(made, slot);
         }
 
@@ -205,6 +290,21 @@ pub trait EnvironmentExt: IntoView + Sized {
     /// around it are in.
     fn color_scheme(self, scheme: impl IntoProp<crate::styles::theme::ColorScheme>) -> View {
         self.environment::<crate::styles::theme::ColorSchemeKey>(scheme)
+    }
+
+    /// Sets whether reduced motion is active for this view and everything inside it.
+    fn reduced_motion(self, reduced: impl IntoProp<bool>) -> View {
+        self.environment::<ReducedMotionKey>(reduced)
+    }
+
+    /// Sets the horizontal layout and reading direction for this view and everything inside it.
+    fn layout_direction(self, direction: impl IntoProp<LayoutDirection>) -> View {
+        self.environment::<LayoutDirectionKey>(direction)
+    }
+
+    /// Overrides the safe-area insets reported to this view and everything inside it.
+    fn safe_area_insets(self, insets: impl IntoProp<SafeAreaInsets>) -> View {
+        self.environment::<SafeAreaInsetsKey>(insets)
     }
 }
 

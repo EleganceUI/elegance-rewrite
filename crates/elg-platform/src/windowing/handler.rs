@@ -197,6 +197,44 @@ impl Shared {
         );
     }
 
+    /// The system's reduced-motion preference changed: every window is told.
+    fn reduced_motion_changed(&self, reduced: bool) {
+        let windows: Vec<WindowId> = self.windows.borrow().keys().copied().collect();
+
+        self.events.borrow_mut().extend(
+            windows
+                .into_iter()
+                .map(|window| Event::ReducedMotionChanged { window, reduced }),
+        );
+    }
+
+    /// The system's dynamic text scale changed: every window is told.
+    fn text_scale_changed(&self, scale: f32) {
+        let windows: Vec<WindowId> = self.windows.borrow().keys().copied().collect();
+
+        self.events.borrow_mut().extend(
+            windows
+                .into_iter()
+                .map(|window| Event::TextScaleChanged { window, scale }),
+        );
+    }
+
+    /// Re-checks `window`'s physical safe-area insets and pushes `SafeAreaInsetsChanged` when they
+    /// differ from what was last reported.
+    fn check_safe_area(&self, window: WindowId, known: &WinitWindow) {
+        let insets = if known.popup_parent.is_some() {
+            elg_geometry::SafeAreaInsets::ZERO
+        } else {
+            super::chrome::safe_area::insets_of(&known.window)
+        };
+
+        if known.safe_area_told.replace(insets) != insets {
+            self.events
+                .borrow_mut()
+                .push_back(Event::SafeAreaInsetsChanged { window, insets });
+        }
+    }
+
     /// An item of the menus was chosen: told to the window it was chosen in, where the system says, and otherwise to
     /// the one that has the keyboard. With no window, there is nothing to tell it to.
     fn menu_chosen(&self, window: Option<WindowId>, id: u32) {
@@ -363,6 +401,12 @@ impl Shared {
                     self.display_clock.clone()
                 };
 
+                let initial_safe_area = if desc.popup.is_some() {
+                    elg_geometry::SafeAreaInsets::ZERO
+                } else {
+                    super::chrome::safe_area::insets_of(&window)
+                };
+
                 let made = Rc::new(WinitWindow {
                     id,
                     window,
@@ -375,6 +419,7 @@ impl Shared {
                     fullscreen_told: Cell::new(false),
                     maximized_told: Cell::new(false),
                     minimized_told: Cell::new(false),
+                    safe_area_told: Cell::new(initial_safe_area),
                     text_input: Cell::new(false),
                     access: access.map(RefCell::new),
                     popup_parent: desc.popup.map(|popup| popup.parent),
@@ -562,6 +607,8 @@ impl ApplicationHandler<Wake> for Handler {
             Wake::Access(event) => self.0.access_event(event),
             Wake::Menu { window, id } => self.0.menu_chosen(window, id),
             Wake::DarkMode(dark) => self.0.dark_mode_changed(dark),
+            Wake::ReducedMotion(reduced) => self.0.reduced_motion_changed(reduced),
+            Wake::TextScale(scale) => self.0.text_scale_changed(scale),
             Wake::OpenUrls(urls) => {
                 if !urls.is_empty() {
                     self.0.events.borrow_mut().push_back(Event::OpenUrls(urls));
@@ -616,10 +663,11 @@ impl ApplicationHandler<Wake> for Handler {
             WindowEvent::Resized(size) => {
                 // Only enter synchronous copy-model live resize when the modal loop actually
                 // changes the window's size, not when dragging the title bar to move it.
-                if let Some(known) = &known
-                    && live_resize::in_modal_loop(&known.window)
-                {
-                    known.modal_resized.set(true);
+                if let Some(known) = &known {
+                    if live_resize::in_modal_loop(&known.window) {
+                        known.modal_resized.set(true);
+                    }
+                    shared.check_safe_area(window, known);
                 }
 
                 Some(Event::Resized {
@@ -627,15 +675,22 @@ impl ApplicationHandler<Wake> for Handler {
                     pixel_size: (size.width, size.height),
                 })
             }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => Some(Event::ScaleChanged {
-                window,
-                scale: scale_factor as f32,
-            }),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(known) = &known {
+                    shared.check_safe_area(window, known);
+                }
+
+                Some(Event::ScaleChanged {
+                    window,
+                    scale: scale_factor as f32,
+                })
+            }
             WindowEvent::Moved(_) => Some(Event::Moved(window)),
             WindowEvent::CloseRequested => Some(Event::CloseRequested(window)),
             WindowEvent::Focused(focused) => {
                 if focused {
                     shared.focused.set(Some(window));
+                    super::chrome::a11y_prefs::refresh();
                 } else if shared.focused.get() == Some(window) {
                     shared.focused.set(None);
                 }

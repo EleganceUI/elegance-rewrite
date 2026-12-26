@@ -48,6 +48,11 @@ impl Run<'_> {
                 self.mark_dirty(window);
                 self.refresh_accent();
             }
+            Event::ReducedMotionChanged { window, .. }
+            | Event::TextScaleChanged { window, .. }
+            | Event::SafeAreaInsetsChanged { window, .. } => {
+                self.mark_dirty(window);
+            }
             Event::FocusChanged { window, focused } => self.focus_changed(window, focused),
             // What is placed relative to a window is put again where it is.
             Event::Moved(window) => {

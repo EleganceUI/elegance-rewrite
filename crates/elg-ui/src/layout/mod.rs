@@ -9,7 +9,7 @@ use crate::graphics::paint::DisplayList;
 use crate::tree::{ElementId, Tree};
 use elg_animation::{Animated, Animation, ImplicitAnimation, layout_animation};
 use elg_geometry::{
-    Alignment, Axis, HorizontalAlignment, Point, ProposedSize, Rect, Size, VerticalAlignment,
+    Alignment, Axis, LayoutDirection, Point, ProposedSize, Rect, Size, VerticalAlignment,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
@@ -21,13 +21,19 @@ pub const DEFAULT_STACK_SPACING: f32 = 8.0;
 /// the smallest, the largest and the final size.
 const SIZE_CACHE_LIMIT: usize = 16;
 
-/// Where a view of `size` goes in `container` so that it is aligned there.
+/// Where a view of `size` goes in `container` so that it is aligned there (left-to-right).
 pub fn aligned_position(container: Rect, size: Size, alignment: Alignment) -> Point {
-    let horizontal = match alignment.horizontal {
-        HorizontalAlignment::Leading => 0.0,
-        HorizontalAlignment::Center => 0.5,
-        HorizontalAlignment::Trailing => 1.0,
-    };
+    aligned_position_in(container, size, alignment, LayoutDirection::LeftToRight)
+}
+
+/// Where a view of `size` goes in `container` so that it is aligned there for `direction`.
+pub fn aligned_position_in(
+    container: Rect,
+    size: Size,
+    alignment: Alignment,
+    direction: LayoutDirection,
+) -> Point {
+    let horizontal = alignment.horizontal.fraction_in(direction);
     let vertical = match alignment.vertical {
         VerticalAlignment::Top => 0.0,
         VerticalAlignment::Center => 0.5,
@@ -111,6 +117,10 @@ pub(crate) struct LayoutState {
     pub shown: Animated<Rect>,
     /// Whether its layout glides when animated: `None` as what it is inside does.
     pub animates: Option<bool>,
+    /// Horizontal layout direction override for this element and its subtree, if set.
+    pub layout_direction: Option<LayoutDirection>,
+    /// Reduced-motion override for this element and its subtree, if set.
+    pub reduced_motion: Option<bool>,
     /// The next place it moves to is not glided to.
     pub snap_next: bool,
     /// The `animation` modifiers around it, the nearest first: what it animates its changes of
@@ -128,6 +138,8 @@ impl Default for LayoutState {
             frame: Rect::default(),
             shown: Animated::new(Rect::default()),
             animates: None,
+            layout_direction: None,
+            reduced_motion: None,
             snap_next: false,
             implicit: Vec::new(),
         }
@@ -141,6 +153,8 @@ pub struct Layout<'a> {
     /// Whether the hit test that is going on looks for what a scroll or a pinch goes to, and not for what
     /// is pressed.
     hit_scrolls: bool,
+    /// Resolved horizontal layout direction of the element currently being measured or arranged.
+    direction: LayoutDirection,
 }
 
 impl<'a> Layout<'a> {
@@ -148,6 +162,15 @@ impl<'a> Layout<'a> {
         Self {
             tree,
             hit_scrolls: false,
+            direction: LayoutDirection::LeftToRight,
+        }
+    }
+
+    fn with_direction(tree: &'a mut Tree, direction: LayoutDirection) -> Self {
+        Self {
+            tree,
+            hit_scrolls: false,
+            direction,
         }
     }
 
@@ -156,7 +179,18 @@ impl<'a> Layout<'a> {
         Self {
             tree,
             hit_scrolls: true,
+            direction: LayoutDirection::LeftToRight,
         }
+    }
+
+    /// Horizontal layout direction of the element currently being laid out.
+    pub fn layout_direction(&self) -> LayoutDirection {
+        self.direction
+    }
+
+    /// Whether reduced motion is active for `id`.
+    pub(crate) fn is_reduced_motion(&self, id: ElementId) -> bool {
+        self.tree.is_reduced_motion(id)
     }
 
     /// Asks for `id` to be synced when the layout is over: it has children to make or end.
@@ -343,10 +377,20 @@ impl<'a> Layout<'a> {
         path.push(id);
 
         let hit_scrolls = self.hit_scrolls;
+        let direction = self.tree.layout_direction(id);
         let hit = self
             .tree
             .with_taken(id, |tree, kind| {
-                kind.hit(&mut Layout { tree, hit_scrolls }, id, point, path)
+                kind.hit(
+                    &mut Layout {
+                        tree,
+                        hit_scrolls,
+                        direction,
+                    },
+                    id,
+                    point,
+                    path,
+                )
             })
             .unwrap_or(false);
 
@@ -458,9 +502,15 @@ impl<'a> Layout<'a> {
         proposal: ProposedSize,
         last: bool,
     ) -> Option<f32> {
+        let direction = self.tree.layout_direction(id);
         self.tree
             .with_taken(id, |tree, kind| {
-                kind.text_baseline(&mut Layout::new(tree), id, proposal, last)
+                kind.text_baseline(
+                    &mut Layout::with_direction(tree, direction),
+                    id,
+                    proposal,
+                    last,
+                )
             })
             .flatten()
             .filter(|y| y.is_finite())
@@ -489,8 +539,9 @@ impl<'a> Layout<'a> {
         }
 
         // An element whose behaviour is out, as it is being measured, has no answer to keep.
+        let direction = self.tree.layout_direction(id);
         let Some(size) = self.tree.with_taken(id, |tree, kind| {
-            kind.measure(&mut Layout::new(tree), id, proposal)
+            kind.measure(&mut Layout::with_direction(tree, direction), id, proposal)
         }) else {
             return Size::default();
         };
@@ -540,9 +591,15 @@ impl<'a> Layout<'a> {
         state.needs_arrange = false;
         self.tree.bump_layout_revision();
 
+        let direction = self.tree.layout_direction(id);
         let arranged = catch_unwind(AssertUnwindSafe(|| {
             self.tree.with_taken(id, |tree, kind| {
-                kind.arrange(&mut Layout::new(tree), id, target, proposal);
+                kind.arrange(
+                    &mut Layout::with_direction(tree, direction),
+                    id,
+                    target,
+                    proposal,
+                );
             });
         }));
 
@@ -570,10 +627,12 @@ impl<'a> Layout<'a> {
 
         let (placed, before, from) = (state.placed, state.frame, state.shown.current());
         let animated = placed && !snap && finite(target) && finite(from);
+        let reduced = self.tree.is_reduced_motion(id);
         let animation = layout_animation()
             .or_else(|| self.tree.implicit_animation(id))
             .filter(|_| animated)
-            .filter(|_| self.tree.animates_layout(id));
+            .filter(|_| self.tree.animates_layout(id))
+            .filter(|anim| !reduced || !anim.respects_reduced_motion());
 
         if let Some(state) = self.tree.get_mut(id).map(|content| &mut content.layout) {
             state.shown.set(target, animation.as_deref());

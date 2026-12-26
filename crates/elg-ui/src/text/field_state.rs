@@ -10,13 +10,15 @@ use crate::text::font::{Font, Fonts};
 use crate::text::run_style::{RunStyle, TextSpan};
 use crate::tree::{ElementId, WeakTreeRef};
 use elg_core::seconds_now;
-use elg_geometry::{CornerRadii, Point, ProposedSize, Rect, Size};
+use elg_geometry::{CornerRadii, LayoutDirection, Point, ProposedSize, Rect, Size};
 use elg_paint::{Color, ShapeStyle};
 use elg_reactive::Binding;
 use elg_render::display::{
     Clip, Command, GlyphRun, RectCommand, RunLook, TextLook, run_backgrounds, run_lines,
 };
-use elg_text::{FieldKind, FontId, LayoutOptions, StyledRun, TextAlignment, TextLayout};
+use elg_text::{
+    FieldKind, FontId, LayoutOptions, StyledRun, TextAlignment, TextDirection, TextLayout,
+};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -26,8 +28,9 @@ const BLINK_HALF_PERIOD: f64 = 0.53;
 /// What styles the text of a field: the stretches of it that have a style of their own.
 pub(crate) type Styler = Rc<dyn Fn(&str) -> Vec<TextSpan>>;
 
-/// What a shaped text was made from: the text, the font, the width, the styles, and the font library epoch.
-type ShapeKey = (String, Font, Option<u32>, u64, u64);
+/// What a shaped text was made from: the text, the font, the width, the styles, the font library
+/// epoch, and the layout direction.
+type ShapeKey = (String, Font, Option<u32>, u64, u64, LayoutDirection);
 
 /// The text as it is shown, and shaped for a width.
 struct Shaped {
@@ -88,6 +91,7 @@ pub(crate) struct FieldState {
     pub last_synced_selection: TextSelection,
     pub placeholder: String,
     pub font: Font,
+    pub layout_direction: LayoutDirection,
     pub fonts: Option<Fonts>,
     pub colors: FieldColors,
     pub metrics: FieldMetrics,
@@ -137,6 +141,7 @@ impl FieldState {
             last_synced_selection: TextSelection::default(),
             placeholder: String::new(),
             font: Font::default(),
+            layout_direction: LayoutDirection::LeftToRight,
             fonts: None,
             colors: FieldColors::default(),
             metrics: FieldMetrics::default(),
@@ -375,6 +380,7 @@ impl FieldState {
             && shaped.key.2 == width_bits
             && shaped.key.3 == self.spans_generation
             && shaped.key.4 == font_epoch
+            && shaped.key.5 == self.layout_direction
         {
             return (true, false);
         }
@@ -385,6 +391,7 @@ impl FieldState {
             width_bits,
             self.spans_generation,
             font_epoch,
+            self.layout_direction,
         );
 
         let Some(shaped) = self.shape_text(shown, width, key, true) else {
@@ -418,6 +425,11 @@ impl FieldState {
 
         options.max_width = width;
         options.features = self.font.font_features().to_vec();
+        options.direction = if self.layout_direction.is_rtl() {
+            TextDirection::RightToLeft
+        } else {
+            TextDirection::Auto
+        };
 
         let runs = if styled { self.runs(font) } else { Vec::new() };
         let layout = fonts.library().layout_runs(&shown, &runs, &options)?;
@@ -434,6 +446,7 @@ impl FieldState {
             && shaped.key.2.is_none()
             && shaped.key.3 == 0
             && shaped.key.4 == font_epoch
+            && shaped.key.5 == self.layout_direction
         {
             return;
         }
@@ -444,6 +457,7 @@ impl FieldState {
             None,
             0,
             font_epoch,
+            self.layout_direction,
         );
 
         self.placeholder_shaped = self.shape_text(self.placeholder.clone(), None, key, false);

@@ -395,6 +395,10 @@ pub struct Tree {
     structure_revision: u64,
     /// Monotonic counter bumped whenever an element's placed frame changes.
     layout_revision: u64,
+    /// Root layout direction inherited from the mount environment.
+    root_layout_direction: elg_geometry::LayoutDirection,
+    /// Root reduced-motion preference inherited from the mount environment.
+    root_reduced_motion: bool,
 }
 
 impl Tree {
@@ -446,6 +450,65 @@ impl Tree {
         }
 
         true
+    }
+
+    /// Horizontal layout direction for `id`: the nearest ancestor override, falling back to the
+    /// tree's root layout direction.
+    pub(crate) fn layout_direction(&self, id: ElementId) -> elg_geometry::LayoutDirection {
+        let mut at = Some(id);
+
+        while let Some(current) = at {
+            let Some(content) = self.get(current) else {
+                break;
+            };
+
+            if let Some(direction) = content.layout.layout_direction {
+                return direction;
+            }
+
+            at = content.parent;
+        }
+
+        self.root_layout_direction
+    }
+
+    /// Whether reduced motion is active for `id`: the nearest ancestor override, falling back to
+    /// the tree's root setting or the active frame-level [`elg_animation::ReducedMotionScope`].
+    pub(crate) fn is_reduced_motion(&self, id: ElementId) -> bool {
+        let mut at = Some(id);
+
+        while let Some(current) = at {
+            let Some(content) = self.get(current) else {
+                break;
+            };
+
+            if let Some(reduced) = content.layout.reduced_motion {
+                return reduced;
+            }
+
+            at = content.parent;
+        }
+
+        self.root_reduced_motion || elg_animation::reduced_motion_active()
+    }
+
+    /// Invalidates layout for `id`, all of its descendants, and all of its ancestors. Used when an
+    /// inherited layout property such as `LayoutDirection` changes on a subtree.
+    pub(crate) fn invalidate_layout_subtree(&mut self, id: ElementId) {
+        let mut stack = vec![id];
+
+        while let Some(current) = stack.pop() {
+            if let Some(content) = self.get_mut(current) {
+                content.layout.needs_arrange = true;
+                content.layout.size_cache.clear();
+                if let Some(kind) = content.kind.as_mut() {
+                    kind.layout_invalidated();
+                }
+                stack.extend(content.children.iter().copied());
+            }
+        }
+
+        self.invalidate_layout(id);
     }
 
     fn insert(&mut self, kind: Box<dyn ElementKind>) -> ElementId {
@@ -1478,6 +1541,76 @@ impl TreeRef {
     pub(crate) fn replace_animates_layout(&self, id: ElementId, animates: Option<bool>) {
         if let Some(content) = self.borrow_mut().get_mut(id) {
             content.layout.animates = animates;
+        }
+    }
+
+    pub(crate) fn has_layout_direction(&self, id: ElementId) -> bool {
+        self.borrow()
+            .get(id)
+            .is_some_and(|content| content.layout.layout_direction.is_some())
+    }
+
+    pub(crate) fn replace_layout_direction(
+        &self,
+        id: ElementId,
+        direction: Option<elg_geometry::LayoutDirection>,
+    ) -> bool {
+        if let Some(content) = self.borrow_mut().get_mut(id) {
+            let changed = content.layout.layout_direction != direction;
+            content.layout.layout_direction = direction;
+            return changed;
+        }
+
+        false
+    }
+
+    pub(crate) fn set_root_layout_direction(
+        &self,
+        direction: elg_geometry::LayoutDirection,
+    ) -> bool {
+        let mut tree = self.borrow_mut();
+        let changed = tree.root_layout_direction != direction;
+        tree.root_layout_direction = direction;
+        changed
+    }
+
+    pub(crate) fn has_reduced_motion(&self, id: ElementId) -> bool {
+        self.borrow()
+            .get(id)
+            .is_some_and(|content| content.layout.reduced_motion.is_some())
+    }
+
+    pub(crate) fn replace_reduced_motion(&self, id: ElementId, reduced: Option<bool>) {
+        if let Some(content) = self.borrow_mut().get_mut(id) {
+            content.layout.reduced_motion = reduced;
+        }
+    }
+
+    pub(crate) fn set_root_reduced_motion(&self, reduced: bool) {
+        self.borrow_mut().root_reduced_motion = reduced;
+    }
+
+    pub(crate) fn is_reduced_motion(&self, id: ElementId) -> bool {
+        self.borrow().is_reduced_motion(id)
+    }
+
+    pub(crate) fn invalidate_layout_subtree(&self, id: ElementId) {
+        self.borrow_mut().invalidate_layout_subtree(id);
+    }
+
+    /// Adapts `animation` for `id` under reduced motion: if reduced motion is active and the
+    /// animation respects reduced motion, returns its shortened form; otherwise keeps it as-is.
+    pub(crate) fn effective_animation(
+        &self,
+        id: ElementId,
+        animation: Option<Rc<elg_animation::Animation>>,
+    ) -> Option<Rc<elg_animation::Animation>> {
+        let anim = animation?;
+
+        if self.is_reduced_motion(id) && anim.respects_reduced_motion() {
+            Some(Rc::new(anim.reduced()))
+        } else {
+            Some(anim)
         }
     }
 

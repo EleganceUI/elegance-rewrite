@@ -152,6 +152,7 @@ impl LowerContext {
             let animation = current_animation()
                 .or_else(|| tree.implicit_animation_of(id))
                 .filter(|_| !starting);
+            let animation = tree.effective_animation(id, animation);
 
             tree.update_kind::<K>(id, |kind| apply(kind, value, animation.as_deref()));
         });
@@ -662,11 +663,45 @@ impl Mount {
         let made = tree.end_recording();
 
         match lowered {
-            Ok(root) => Self {
-                tree: tree.clone(),
-                root,
-                scope: Some(scope),
-            },
+            Ok(root) => {
+                let root_env = context.environment().clone();
+
+                scope.run(|| {
+                    if root_env.contains::<crate::environment::system::LayoutDirectionKey>() {
+                        let env = root_env.clone();
+                        let weak = tree.downgrade();
+                        let first = Cell::new(true);
+
+                        effect(move || {
+                            let dir = env.get::<crate::environment::system::LayoutDirectionKey>();
+                            if let Some(tree) = weak.upgrade() {
+                                let changed = tree.set_root_layout_direction(dir);
+                                if !first.replace(false) && changed {
+                                    tree.invalidate_layout_subtree(root);
+                                }
+                            }
+                        });
+                    }
+
+                    if root_env.contains::<crate::environment::system::ReducedMotionKey>() {
+                        let env = root_env;
+                        let weak = tree.downgrade();
+
+                        effect(move || {
+                            let reduced = env.get::<crate::environment::system::ReducedMotionKey>();
+                            if let Some(tree) = weak.upgrade() {
+                                tree.set_root_reduced_motion(reduced);
+                            }
+                        });
+                    }
+                });
+
+                Self {
+                    tree: tree.clone(),
+                    root,
+                    scope: Some(scope),
+                }
+            }
             Err(payload) => {
                 // Effects end before elements go, as when a mount ends; what has no parent is
                 // the top of what was made, and takes the rest with it.

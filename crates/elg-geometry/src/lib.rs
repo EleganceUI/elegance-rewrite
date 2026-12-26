@@ -7,6 +7,6 @@ mod types;
 pub use path::{FillRule, LineCap, LineJoin, Path, Polyline, Segment, StrokeStyle};
 pub use transform::Transform2D;
 pub use types::{
-    Alignment, Axis, CornerRadii, EdgeInsets, Edges, HorizontalAlignment, PixelSize, Point,
-    ProposedSize, Rect, Size, VerticalAlignment,
+    Alignment, Axis, CornerRadii, EdgeInsets, Edges, HorizontalAlignment, LayoutDirection,
+    PixelSize, Point, ProposedSize, Rect, SafeAreaInsets, Size, VerticalAlignment,
 };
