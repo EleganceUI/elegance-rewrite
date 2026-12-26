@@ -3,6 +3,7 @@
 
 use crate::environment::prop::{IntoProp, Prop};
 use crate::environment::{EnvironmentKey, EnvironmentValues};
+use crate::events::callback;
 use crate::events::target::{EventBinding, HandlerRef};
 use crate::events::{
     EventHandler, EventResult, GestureOptions, GesturePriority, GestureRecognizer, HoverDelay,
@@ -11,7 +12,7 @@ use crate::events::{
 use crate::graphics::paint::DisplayList;
 use crate::layout::Layout;
 use crate::styles::theme::ThemeColor;
-use crate::tree::{Change, ElementId, ElementKind, WeakTreeRef};
+use crate::tree::{Change, ElementId, ElementKind, TreeRef, WeakTreeRef};
 use crate::view::foreach::{IntoItemKey, ItemKey};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_animation::{
@@ -61,6 +62,89 @@ impl ScrollAxes {
     }
 }
 
+/// The current motion phase of a [`ScrollView`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollPhase {
+    /// Not scrolling or animating.
+    #[default]
+    Idle,
+    /// Actively driven by direct user input (touch drag, scrollbar drag, or trackpad gesture).
+    Dragging,
+    /// Gliding, decelerating, or settling onto a snap target after input ended.
+    Coasting,
+    /// Overscrolled past content bounds and springing back toward valid bounds.
+    Bouncing,
+}
+
+/// Snapshot of a [`ScrollView`]'s live offset, velocity, viewport, content size, and phase.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScrollMetrics {
+    /// Current drawn scroll offset in points (may extend past `0..=max` during rubber-band overscroll).
+    pub offset: Point,
+    /// Current scroll velocity in points per second along each axis.
+    pub velocity: Point,
+    /// Current viewport size in points.
+    pub viewport_size: Size,
+    /// Current laid-out content size in points.
+    pub content_size: Size,
+    /// Current scroll motion phase.
+    pub phase: ScrollPhase,
+}
+
+/// Inputs passed to a custom snap callback when choosing a resting scroll offset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollSnapRequest {
+    /// Current scroll offset when snapping is evaluated.
+    pub current_offset: Point,
+    /// Projected natural resting offset from momentum decay or scroll delta.
+    pub projected_offset: Point,
+    /// Release velocity in points per second (zero for wheel or static release).
+    pub velocity: Point,
+    /// Size of the scroll viewport in points.
+    pub viewport_size: Size,
+    /// Size of the laid-out scroll content in points.
+    pub content_size: Size,
+}
+
+/// How a [`ScrollView`] snaps its resting offset after scrolling ends.
+#[derive(Clone, Default)]
+pub enum ScrollSnapBehavior {
+    /// Free scrolling with no snap alignment.
+    #[default]
+    None,
+    /// Snaps to whole multiples of the viewport size along each scrollable axis.
+    Paging,
+    /// Snaps to fixed multiples of the given step size (in points) along each scrollable axis.
+    Step(f32),
+    /// Snaps to leading edges of child items, or descendants marked with `.scroll_target()`.
+    ViewAligned,
+    /// Chooses a custom target offset from the projected resting state.
+    Custom(Rc<dyn Fn(ScrollSnapRequest) -> Point>),
+}
+
+impl ScrollSnapBehavior {
+    /// Creates a custom snap behavior backed by `choose`.
+    pub fn custom(choose: impl Fn(ScrollSnapRequest) -> Point + 'static) -> Self {
+        Self::Custom(Rc::new(choose))
+    }
+
+    fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+impl std::fmt::Debug for ScrollSnapBehavior {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => formatter.write_str("None"),
+            Self::Paging => formatter.write_str("Paging"),
+            Self::Step(step) => formatter.debug_tuple("Step").field(step).finish(),
+            Self::ViewAligned => formatter.write_str("ViewAligned"),
+            Self::Custom(_) => formatter.write_str("Custom(..)"),
+        }
+    }
+}
+
 /// What a scroll position was asked to do.
 #[derive(Debug, Clone, PartialEq)]
 enum Request {
@@ -82,10 +166,14 @@ enum Request {
     },
 }
 
-/// What a lazy list asks of the scroll view around it.
+/// What a lazy list or pinned section header asks of the scroll view around it.
 pub(crate) trait ScrollInfo {
     /// What shows of the content, in the space that the content is laid out in.
     fn visible_rect(&self) -> Rect;
+
+    /// What shows of the content right now as drawn (using the live drawn viewport and live
+    /// animated or overscrolled offset), in the space that the content is laid out in.
+    fn drawn_visible_rect(&self) -> Rect;
 
     /// Has the list `id` laid out again whenever what shows changes.
     fn watch(&self, id: ElementId);
@@ -124,6 +212,19 @@ impl ScrollInfo for RefCell<ScrollState> {
             state.viewport.y + state.target.y,
             state.viewport.width,
             state.viewport.height,
+        )
+    }
+
+    fn drawn_visible_rect(&self) -> Rect {
+        let state = self.borrow();
+        let offset = state.offset();
+        let viewport = state.drawn_viewport;
+
+        Rect::new(
+            viewport.x + offset.x,
+            viewport.y + offset.y,
+            viewport.width,
+            viewport.height,
         )
     }
 
@@ -210,6 +311,12 @@ struct Target {
     request: Option<Request>,
     /// Where the scroll view is heading, for what reads it.
     offset: State<Point>,
+    /// Current drawn offset, including mid-glide position and rubber-band overscroll.
+    visual_offset: State<Point>,
+    /// Current motion phase.
+    phase: State<ScrollPhase>,
+    /// Current scroll velocity in points per second.
+    velocity: State<Point>,
 }
 
 impl Default for Target {
@@ -217,8 +324,11 @@ impl Default for Target {
         Self {
             state: None,
             request: None,
-            // It lasts as long as the position, which a scope need not own.
+            // These last as long as the position, which a scope need not own.
             offset: without_scope(|| State::new(Point::default())),
+            visual_offset: without_scope(|| State::new(Point::default())),
+            phase: without_scope(|| State::new(ScrollPhase::Idle)),
+            velocity: without_scope(|| State::new(Point::default())),
         }
     }
 }
@@ -226,6 +336,9 @@ impl Default for Target {
 impl Drop for Target {
     fn drop(&mut self) {
         self.offset.dispose();
+        self.visual_offset.dispose();
+        self.phase.dispose();
+        self.velocity.dispose();
     }
 }
 
@@ -269,6 +382,29 @@ impl ScrollPosition {
         offset.get()
     }
 
+    /// The live drawn scroll offset in points, including animated glide progress and rubber-band
+    /// overscroll past content bounds. Reading it subscribes to updates.
+    pub fn visual_offset(&self) -> Point {
+        let offset = self.target.borrow().visual_offset;
+
+        offset.get()
+    }
+
+    /// The current motion phase of the scroll view. Reading it subscribes to updates.
+    pub fn phase(&self) -> ScrollPhase {
+        let phase = self.target.borrow().phase;
+
+        phase.get()
+    }
+
+    /// The current scroll velocity in points per second along each axis. Reading it subscribes to
+    /// updates.
+    pub fn velocity(&self) -> Point {
+        let velocity = self.target.borrow().velocity;
+
+        velocity.get()
+    }
+
     fn ask(&self, request: Request) {
         let state = {
             let mut target = self.target.borrow_mut();
@@ -292,6 +428,9 @@ impl ScrollPosition {
     }
 }
 
+type PhaseCallback = Rc<dyn Fn((ScrollPhase, ScrollPhase))>;
+type MetricsCallback = Rc<dyn Fn(&ScrollMetrics)>;
+
 /// Content that is shown through a window of its own, which is all the room that the scroll view is
 /// offered: the content has its ideal size along the axes that scroll, and what is offered across.
 /// The wheel, a touch pad, the keys that the view in focus does not take (the arrows, Page Up and Down,
@@ -302,6 +441,9 @@ pub struct ScrollView {
     shows_indicators: Prop<bool>,
     sticks_to_end: Prop<bool>,
     position: Option<ScrollPosition>,
+    snap_behavior: ScrollSnapBehavior,
+    on_phase_change: Option<PhaseCallback>,
+    on_scroll_change: Option<MetricsCallback>,
 }
 
 #[crate::dot_helpers]
@@ -314,6 +456,9 @@ impl ScrollView {
             shows_indicators: Prop::Value(true),
             sticks_to_end: Prop::Value(false),
             position: None,
+            snap_behavior: ScrollSnapBehavior::None,
+            on_phase_change: None,
+            on_scroll_change: None,
         }
     }
 
@@ -353,6 +498,30 @@ impl ScrollView {
 
         self
     }
+
+    /// How the scroll view snaps its resting offset after wheel, trackpad, touch, or bar scrolling.
+    pub fn snap_behavior(mut self, behavior: impl Into<ScrollSnapBehavior>) -> Self {
+        self.snap_behavior = behavior.into();
+
+        self
+    }
+
+    /// Runs `action` with `(previous_phase, new_phase)` whenever the scroll motion phase changes.
+    pub fn on_scroll_phase_change(
+        mut self,
+        mut action: impl FnMut(ScrollPhase, ScrollPhase) + 'static,
+    ) -> Self {
+        self.on_phase_change = Some(callback::action_of(move |(old, new)| action(old, new)));
+
+        self
+    }
+
+    /// Runs `action` with live scroll metrics whenever the drawn offset, velocity, or phase changes.
+    pub fn on_scroll_change(mut self, action: impl FnMut(&ScrollMetrics) + 'static) -> Self {
+        self.on_scroll_change = Some(callback::action_with(action));
+
+        self
+    }
 }
 
 impl IntoView for ScrollView {
@@ -366,8 +535,11 @@ struct ScrollState {
     axes: ScrollAxes,
     shows_indicators: bool,
     sticks_to_end: bool,
+    snap_behavior: ScrollSnapBehavior,
     /// Where it was laid out, and the size of the content then.
     viewport: Rect,
+    /// Drawn viewport frame during paint and hit testing (differs from `viewport` while animating).
+    drawn_viewport: Rect,
     content_size: Size,
     /// Where the offset is heading.
     target: Point,
@@ -388,8 +560,20 @@ struct ScrollState {
     raw_touch_offset: Point,
     overscroll: Option<Point>,
     velocity: VelocityTracker,
+    /// Phased trackpad scroll gesture tracking.
+    trackpad_scrolling: bool,
+    trackpad_velocity: VelocityTracker,
     motion_x: ScrollMotion,
     motion_y: ScrollMotion,
+    /// Last reported scroll phase, metrics, and velocity estimation sample.
+    phase: ScrollPhase,
+    last_metrics: ScrollMetrics,
+    last_sample_time: Option<f64>,
+    last_sample_offset: Point,
+    on_phase_change: Option<PhaseCallback>,
+    on_scroll_change: Option<MetricsCallback>,
+    pending_phase_changes: Vec<(ScrollPhase, ScrollPhase)>,
+    pending_metrics: Option<ScrollMetrics>,
     parent_scroll: Option<Weak<dyn ScrollInfo>>,
     id: Option<ElementId>,
     tree: Option<WeakTreeRef>,
@@ -537,7 +721,123 @@ impl ScrollState {
             let offset = position.target.borrow().offset;
             let _later = DeferEffects::new();
 
-            offset.set(self.target);
+            if offset.peek() != self.target {
+                offset.set(self.target);
+            }
+        }
+    }
+
+    fn compute_phase(&self) -> ScrollPhase {
+        if self.touch_scrolling || self.dragging.is_some() || self.trackpad_scrolling {
+            return ScrollPhase::Dragging;
+        }
+
+        if self.motion_x.is_bouncing() || self.motion_y.is_bouncing() {
+            return ScrollPhase::Bouncing;
+        }
+
+        if self.motion_x.is_active()
+            || self.motion_y.is_active()
+            || self.offset_x.animating()
+            || self.offset_y.animating()
+        {
+            return ScrollPhase::Coasting;
+        }
+
+        ScrollPhase::Idle
+    }
+
+    fn compute_velocity(&mut self, now: f64, visual: Point, phase: ScrollPhase) -> Point {
+        let velocity = if self.touch_scrolling {
+            let (vx, vy) = self.velocity.velocity(now);
+
+            Point::new(vx, vy)
+        } else if self.trackpad_scrolling {
+            let (vx, vy) = self.trackpad_velocity.velocity(now);
+
+            Point::new(vx, vy)
+        } else if self.motion_x.is_active() || self.motion_y.is_active() {
+            Point::new(self.motion_x.velocity(), self.motion_y.velocity())
+        } else if phase != ScrollPhase::Idle {
+            match self.last_sample_time {
+                Some(prev) if now > prev + 1e-4 => {
+                    let dt = (now - prev) as f32;
+                    let vx = (visual.x - self.last_sample_offset.x) / dt;
+                    let vy = (visual.y - self.last_sample_offset.y) / dt;
+
+                    Point::new(
+                        if vx.is_finite() { vx } else { 0.0 },
+                        if vy.is_finite() { vy } else { 0.0 },
+                    )
+                }
+                _ => self.last_metrics.velocity,
+            }
+        } else {
+            Point::default()
+        };
+
+        self.last_sample_time = Some(now);
+        self.last_sample_offset = visual;
+
+        velocity
+    }
+
+    /// Updates reactive phase, visual offset, and velocity readers, and queues callback
+    /// notifications to be flushed once `ScrollState` (and `Tree`, during paint) is unborrowed.
+    fn sync_observation(&mut self, now: f64) {
+        let visual = self.offset();
+        let phase = self.compute_phase();
+        let velocity = self.compute_velocity(now, visual, phase);
+        let metrics = ScrollMetrics {
+            offset: visual,
+            velocity,
+            viewport_size: self.drawn_viewport.size(),
+            content_size: self.content_size,
+            phase,
+        };
+
+        if let Some(position) = &self.position {
+            let (offset_state, visual_state, phase_state, velocity_state) = {
+                let target = position.target.borrow();
+
+                (
+                    target.offset,
+                    target.visual_offset,
+                    target.phase,
+                    target.velocity,
+                )
+            };
+            let _later = DeferEffects::new();
+
+            if offset_state.peek() != self.target {
+                offset_state.set(self.target);
+            }
+            if visual_state.peek() != visual {
+                visual_state.set(visual);
+            }
+            if phase_state.peek() != phase {
+                phase_state.set(phase);
+            }
+            if velocity_state.peek() != velocity {
+                velocity_state.set(velocity);
+            }
+        }
+
+        if phase != self.phase {
+            let old = self.phase;
+
+            self.phase = phase;
+            self.pending_phase_changes.push((old, phase));
+        }
+
+        let changed = metrics.offset != self.last_metrics.offset
+            || metrics.phase != self.last_metrics.phase
+            || (metrics.velocity.x - self.last_metrics.velocity.x).abs() > 0.01
+            || (metrics.velocity.y - self.last_metrics.velocity.y).abs() > 0.01;
+
+        if changed {
+            self.last_metrics = metrics;
+            self.pending_metrics = Some(metrics);
         }
     }
 
@@ -550,6 +850,7 @@ impl ScrollState {
         if self.hovered
             || self.dragging.is_some()
             || self.touch_scrolling
+            || self.trackpad_scrolling
             || self.motion_x.is_active()
             || self.motion_y.is_active()
         {
@@ -739,6 +1040,369 @@ impl ScrollState {
 
 type Shared = Rc<RefCell<ScrollState>>;
 
+/// Drains queued phase and scroll-change callbacks outside any `ScrollState` or `Tree` borrow.
+fn flush_notifications(shared: &Shared) {
+    let (phase_cb, metrics_cb, phases, metrics) = {
+        let mut state = shared.borrow_mut();
+
+        if state.pending_phase_changes.is_empty() && state.pending_metrics.is_none() {
+            return;
+        }
+
+        (
+            state.on_phase_change.clone(),
+            state.on_scroll_change.clone(),
+            std::mem::take(&mut state.pending_phase_changes),
+            state.pending_metrics.take(),
+        )
+    };
+
+    if let Some(callback) = phase_cb {
+        for pair in phases {
+            callback(pair);
+        }
+    }
+
+    if let (Some(callback), Some(metrics)) = (metrics_cb, metrics) {
+        callback(&metrics);
+    }
+}
+
+/// Snaps `projected` along a fixed `step` interval within `0.0..=max`. When `step_dir` is `+1` or
+/// `-1` (discrete wheel notch), guarantees forward/backward progress past `current` if possible.
+fn snap_interval(projected: f32, current: f32, step: f32, max: f32, step_dir: i8) -> f32 {
+    if !step.is_finite() || step <= 0.5 || !max.is_finite() || max <= 0.0 {
+        return projected.clamp(0.0, max.max(0.0));
+    }
+
+    let clamped = projected.clamp(0.0, max);
+    let low = (clamped / step).floor() * step;
+    let high = ((clamped / step).ceil() * step).min(max);
+    let mut best = if (clamped - low).abs() <= (high - clamped).abs() {
+        low
+    } else {
+        high
+    };
+
+    if step_dir > 0 && best <= current + 0.5 {
+        let next = (((current + 0.5) / step).floor() + 1.0) * step;
+
+        best = next.min(max);
+    } else if step_dir < 0 && best >= current - 0.5 {
+        let prev = (((current - 0.5) / step).ceil() - 1.0).max(0.0) * step;
+
+        best = prev.max(0.0);
+    }
+
+    best.clamp(0.0, max)
+}
+
+/// Snaps `projected` to the nearest offset in `targets` (or advances/retreats relative to `current`
+/// when `step_dir` is `+1` or `-1`).
+fn snap_to_list(targets: &[f32], projected: f32, current: f32, max: f32, step_dir: i8) -> f32 {
+    if targets.is_empty() {
+        return projected.clamp(0.0, max);
+    }
+
+    let clamped = projected.clamp(0.0, max);
+    let mut best = targets[0].clamp(0.0, max);
+    let mut best_dist = (best - clamped).abs();
+
+    for &candidate in &targets[1..] {
+        let candidate = candidate.clamp(0.0, max);
+        let dist = (candidate - clamped).abs();
+
+        if dist < best_dist {
+            best_dist = dist;
+            best = candidate;
+        }
+    }
+
+    if step_dir > 0 && best <= current + 0.5 {
+        if let Some(next) = targets
+            .iter()
+            .map(|&value| value.clamp(0.0, max))
+            .filter(|&value| value > current + 0.5)
+            .min_by(f32::total_cmp)
+        {
+            best = next;
+        }
+    } else if step_dir < 0
+        && best >= current - 0.5
+        && let Some(prev) = targets
+            .iter()
+            .map(|&value| value.clamp(0.0, max))
+            .filter(|&value| value < current - 0.5)
+            .max_by(f32::total_cmp)
+    {
+        best = prev;
+    }
+
+    best.clamp(0.0, max)
+}
+
+/// Collects explicit `.scroll_target()` elements inside `id`, stopping at nested scroll views.
+fn collect_explicit_targets(
+    layout: &Layout<'_>,
+    id: ElementId,
+    axis: Axis,
+    origin: f32,
+    out: &mut Vec<f32>,
+) {
+    let Some((is_target, scrolls, hidden)) = layout.with_kind(id, |kind| {
+        (
+            kind.is_scroll_target(),
+            kind.scrolls_content(),
+            kind.is_hidden(),
+        )
+    }) else {
+        return;
+    };
+
+    if hidden {
+        return;
+    }
+
+    if is_target {
+        let frame = layout.frame_of(id);
+        let pos = if axis == Axis::Vertical {
+            frame.y - origin
+        } else {
+            frame.x - origin
+        };
+
+        out.push(pos);
+
+        return;
+    }
+
+    if scrolls {
+        return;
+    }
+
+    for child in layout.children_seen(id, false) {
+        collect_explicit_targets(layout, child, axis, origin, out);
+    }
+}
+
+/// Parameters for snapping a single scroll axis to view-aligned boundaries.
+struct AxisSnapQuery {
+    axis: Axis,
+    origin: f32,
+    projected: f32,
+    current: f32,
+    max: f32,
+    step_dir: i8,
+}
+
+/// Resolves the `ViewAligned` snap offset along `query.axis` by inspecting explicit
+/// `.scroll_target()` descendants, a virtualized `LazyVStack`/`LazyHStack`, or direct layout
+/// children of the content container.
+fn view_aligned_snap(tree: &TreeRef, scroll_id: ElementId, query: AxisSnapQuery) -> f32 {
+    let mut borrowed = tree.borrow_mut();
+    let layout = Layout::new(&mut borrowed);
+    let Some(content) = layout.children(scroll_id).first().copied() else {
+        return query.projected.clamp(0.0, query.max);
+    };
+
+    let mut explicit = Vec::new();
+    collect_explicit_targets(&layout, content, query.axis, query.origin, &mut explicit);
+
+    if !explicit.is_empty() {
+        explicit.sort_by(f32::total_cmp);
+
+        return snap_to_list(
+            &explicit,
+            query.projected,
+            query.current,
+            query.max,
+            query.step_dir,
+        );
+    }
+
+    // Walk through single-child wrappers until we reach a lazy list or a multi-child container.
+    let mut node = content;
+
+    loop {
+        let node_frame = layout.frame_of(node);
+        let node_origin = if query.axis == Axis::Vertical {
+            node_frame.y
+        } else {
+            node_frame.x
+        };
+        let local_shift = node_origin - query.origin;
+
+        if let Some(Some(local_snap)) = layout.with_kind(node, |kind| {
+            kind.snap_nearest(
+                query.axis,
+                query.projected - local_shift,
+                query.current - local_shift,
+                query.step_dir,
+            )
+        }) {
+            return (local_snap + local_shift).clamp(0.0, query.max);
+        }
+
+        let children = layout.children_seen(node, false);
+
+        if children.len() > 1 {
+            let mut targets: Vec<f32> = children
+                .into_iter()
+                .map(|child| {
+                    let frame = layout.frame_of(child);
+
+                    if query.axis == Axis::Vertical {
+                        frame.y - query.origin
+                    } else {
+                        frame.x - query.origin
+                    }
+                })
+                .collect();
+
+            targets.sort_by(f32::total_cmp);
+
+            return snap_to_list(
+                &targets,
+                query.projected,
+                query.current,
+                query.max,
+                query.step_dir,
+            );
+        }
+
+        let Some(&only) = children.first() else {
+            return query.projected.clamp(0.0, query.max);
+        };
+
+        if layout
+            .with_kind(only, |kind| kind.scrolls_content())
+            .unwrap_or(false)
+        {
+            return query.projected.clamp(0.0, query.max);
+        }
+
+        node = only;
+    }
+}
+
+/// Computes the snapped target offset outside any `ScrollState` borrow so custom callbacks and
+/// `ViewAligned` tree queries never conflict with `RefCell<ScrollState>`.
+fn resolve_snap_for(
+    shared: &Shared,
+    current: Point,
+    projected: Point,
+    velocity: Point,
+    step_dir: (i8, i8),
+) -> Point {
+    let (axes, behavior, viewport, content_size, max, tree, id) = {
+        let state = shared.borrow();
+
+        (
+            state.axes,
+            state.snap_behavior.clone(),
+            state.viewport,
+            state.content_size,
+            state.max_offset(),
+            state.tree.as_ref().and_then(WeakTreeRef::upgrade),
+            state.id,
+        )
+    };
+
+    let clamp_point = |point: Point| {
+        let clamp = |value: f32, limit: f32, enabled: bool| {
+            if !enabled || !value.is_finite() {
+                0.0
+            } else {
+                value.clamp(0.0, limit)
+            }
+        };
+
+        Point::new(
+            clamp(point.x, max.x, axes.scrolls(Axis::Horizontal)),
+            clamp(point.y, max.y, axes.scrolls(Axis::Vertical)),
+        )
+    };
+
+    match behavior {
+        ScrollSnapBehavior::None => clamp_point(projected),
+        ScrollSnapBehavior::Paging => Point::new(
+            if axes.scrolls(Axis::Horizontal) && max.x > 0.5 {
+                snap_interval(projected.x, current.x, viewport.width, max.x, step_dir.0)
+            } else {
+                0.0
+            },
+            if axes.scrolls(Axis::Vertical) && max.y > 0.5 {
+                snap_interval(projected.y, current.y, viewport.height, max.y, step_dir.1)
+            } else {
+                0.0
+            },
+        ),
+        ScrollSnapBehavior::Step(step) => Point::new(
+            if axes.scrolls(Axis::Horizontal) && max.x > 0.5 {
+                snap_interval(projected.x, current.x, step, max.x, step_dir.0)
+            } else {
+                0.0
+            },
+            if axes.scrolls(Axis::Vertical) && max.y > 0.5 {
+                snap_interval(projected.y, current.y, step, max.y, step_dir.1)
+            } else {
+                0.0
+            },
+        ),
+        ScrollSnapBehavior::ViewAligned => {
+            let (Some(tree), Some(id)) = (tree, id) else {
+                return clamp_point(projected);
+            };
+
+            Point::new(
+                if axes.scrolls(Axis::Horizontal) && max.x > 0.5 {
+                    view_aligned_snap(
+                        &tree,
+                        id,
+                        AxisSnapQuery {
+                            axis: Axis::Horizontal,
+                            origin: viewport.x,
+                            projected: projected.x,
+                            current: current.x,
+                            max: max.x,
+                            step_dir: step_dir.0,
+                        },
+                    )
+                } else {
+                    0.0
+                },
+                if axes.scrolls(Axis::Vertical) && max.y > 0.5 {
+                    view_aligned_snap(
+                        &tree,
+                        id,
+                        AxisSnapQuery {
+                            axis: Axis::Vertical,
+                            origin: viewport.y,
+                            projected: projected.y,
+                            current: current.y,
+                            max: max.y,
+                            step_dir: step_dir.1,
+                        },
+                    )
+                } else {
+                    0.0
+                },
+            )
+        }
+        ScrollSnapBehavior::Custom(choose) => {
+            let request = ScrollSnapRequest {
+                current_offset: current,
+                projected_offset: clamp_point(projected),
+                velocity,
+                viewport_size: viewport.size(),
+                content_size,
+            };
+
+            clamp_point(choose(request))
+        }
+    }
+}
+
 impl ViewNode for ScrollView {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -749,7 +1413,9 @@ impl ViewNode for ScrollView {
             axes: self.axes,
             shows_indicators: true,
             sticks_to_end: false,
+            snap_behavior: self.snap_behavior.clone(),
             viewport: Rect::default(),
+            drawn_viewport: Rect::default(),
             content_size: Size::default(),
             target: Point::default(),
             offset_x: Animated::new(0.0),
@@ -765,8 +1431,18 @@ impl ViewNode for ScrollView {
             raw_touch_offset: Point::default(),
             overscroll: None,
             velocity: VelocityTracker::new(),
+            trackpad_scrolling: false,
+            trackpad_velocity: VelocityTracker::new(),
             motion_x: ScrollMotion::new(),
             motion_y: ScrollMotion::new(),
+            phase: ScrollPhase::Idle,
+            last_metrics: ScrollMetrics::default(),
+            last_sample_time: None,
+            last_sample_offset: Point::default(),
+            on_phase_change: self.on_phase_change.clone(),
+            on_scroll_change: self.on_scroll_change.clone(),
+            pending_phase_changes: Vec::new(),
+            pending_metrics: None,
             parent_scroll: elg_reactive::untrack(|| {
                 context
                     .environment()
@@ -800,6 +1476,18 @@ impl ViewNode for ScrollView {
         });
 
         state.borrow_mut().id = Some(id);
+
+        // Flush any scroll phase or metrics callbacks queued during paint outside the tree borrow.
+        let weak_state = Rc::downgrade(&state);
+
+        context.tree().register_after_paint(
+            id,
+            Rc::new(move || {
+                if let Some(shared) = weak_state.upgrade() {
+                    flush_notifications(&shared);
+                }
+            }),
+        );
 
         context.bind_as(
             id,
@@ -884,6 +1572,9 @@ impl ViewNode for ScrollView {
             let mut s = state.borrow_mut();
             s.environment = context.environment().clone();
             s.parent_scroll = parent_scroll;
+            s.snap_behavior = self.snap_behavior.clone();
+            s.on_phase_change = self.on_phase_change.clone();
+            s.on_scroll_change = self.on_scroll_change.clone();
 
             if s.axes != self.axes {
                 s.axes = self.axes;
@@ -932,7 +1623,7 @@ impl ViewNode for ScrollView {
                     }
                 }
 
-                s.tell_offset();
+                s.sync_observation(frame_time());
             }
         }
 
@@ -1078,6 +1769,7 @@ impl ElementKind for ScrollElement {
             let before_target = state.target;
 
             state.viewport = bounds;
+            state.drawn_viewport = bounds;
 
             let lists = if resized {
                 state.lists.clone()
@@ -1146,7 +1838,7 @@ impl ElementKind for ScrollElement {
         }
 
         self.aim_at_item(layout, content, bounds);
-        self.state.borrow().tell_offset();
+        self.state.borrow_mut().sync_observation(frame_time());
 
         // The lists inside decide which rows to make by what shows: invalidate them before placing
         // `content` whenever the programmatic scroll target changed, because `Layout::place` would
@@ -1189,9 +1881,17 @@ impl ElementKind for ScrollElement {
         };
 
         // Advance momentum/bounce before painting so visual offset and lazy lists stay in sync.
+        let viewport = layout.frame_of(id);
+        let now = frame_time();
         let (moved, lists) = {
             let mut state = self.state.borrow_mut();
-            let moved = state.step_motion(frame_time());
+
+            state.drawn_viewport = viewport;
+
+            let moved = state.step_motion(now);
+
+            state.sync_observation(now);
+
             let active = state.motion_x.is_active() || state.motion_y.is_active();
             let lists = if moved || active {
                 state.lists.clone()
@@ -1207,7 +1907,6 @@ impl ElementKind for ScrollElement {
             layout.invalidate_layout(list_id);
         }
 
-        let viewport = layout.frame_of(id);
         let mut inner = list.scratch();
 
         layout.paint(content, &mut inner);
@@ -1272,7 +1971,9 @@ impl ElementKind for ScrollElement {
         }
 
         let (on_bar, offset) = {
-            let state = self.state.borrow();
+            let mut state = self.state.borrow_mut();
+
+            state.drawn_viewport = frame;
 
             (state.thumb_at(point, frame).is_some(), state.offset())
         };
@@ -1465,6 +2166,7 @@ impl ScrollTouchRecognizer {
         state.raw_touch_offset = start_offset;
         state.velocity.clear();
         state.show_indicators();
+        state.sync_observation(frame_time());
     }
 }
 
@@ -1514,6 +2216,7 @@ impl GestureRecognizer for ScrollTouchRecognizer {
                     state.overscroll = Some(visual);
                     Self::begin_scroll(&mut state, raw, event.window_location);
                     drop(state);
+                    flush_notifications(&self.state);
                     self.tracking = false;
 
                     return true;
@@ -1526,9 +2229,15 @@ impl GestureRecognizer for ScrollTouchRecognizer {
 
                 if was_active {
                     state.fade_indicators();
+                    state.sync_observation(frame_time());
                 }
 
                 drop(state);
+
+                if was_active {
+                    flush_notifications(&self.state);
+                }
+
                 self.tracking = true;
 
                 false
@@ -1553,6 +2262,7 @@ impl GestureRecognizer for ScrollTouchRecognizer {
 
                 Self::begin_scroll(&mut state, self.start_offset, event.window_location);
                 drop(state);
+                flush_notifications(&self.state);
                 self.tracking = false;
 
                 true
@@ -1612,32 +2322,85 @@ impl ScrollHandler {
     fn wheel(&self, event: &ScrollEvent) -> EventResult {
         let mut dx = event.dx;
         let mut dy = event.dy;
-        let mut state = self.state.borrow_mut();
+        let now = if event.time > 0.0 {
+            event.time
+        } else {
+            frame_time()
+        };
 
-        // The notches of a wheel scroll a view that scrolls only sideways, which it only gets when a
-        // gesture starts over it. A touch pad scrolls sideways by itself.
-        if state.axes == ScrollAxes::Horizontal && dx == 0.0 && !event.precise {
-            std::mem::swap(&mut dx, &mut dy);
+        // Phased trackpad scroll gestures track fingers directly while dragging and settle onto
+        // any configured snap target when the gesture ends.
+        if event.phase != GesturePhase::None {
+            return self.trackpad_scroll(event, now);
         }
 
-        let dx = if state.scrolls(Axis::Horizontal) {
-            dx
-        } else {
-            0.0
-        };
-        let dy = if state.scrolls(Axis::Vertical) {
-            dy
-        } else {
-            0.0
+        let (dx, dy, has_snap, current, max) = {
+            let state = self.state.borrow();
+
+            // The notches of a wheel scroll a view that scrolls only sideways, which it only gets
+            // when a gesture starts over it. A touch pad scrolls sideways by itself.
+            if state.axes == ScrollAxes::Horizontal && dx == 0.0 && !event.precise {
+                std::mem::swap(&mut dx, &mut dy);
+            }
+
+            let dx = if state.scrolls(Axis::Horizontal) {
+                dx
+            } else {
+                0.0
+            };
+            let dy = if state.scrolls(Axis::Vertical) {
+                dy
+            } else {
+                0.0
+            };
+
+            (
+                dx,
+                dy,
+                state.snap_behavior.is_active(),
+                state.target,
+                state.max_offset(),
+            )
         };
 
         if dx == 0.0 && dy == 0.0 {
             return EventResult::NONE;
         }
 
-        let animation = Animation::ease_out(0.16);
-        let target = Point::new(state.target.x + dx, state.target.y + dy);
-        let moved = state.scroll_to(target, (!event.precise).then_some(&animation));
+        let target = if has_snap {
+            let projected = Point::new(
+                (current.x + dx).clamp(0.0, max.x),
+                (current.y + dy).clamp(0.0, max.y),
+            );
+            let dir = |delta: f32| {
+                if event.precise || delta == 0.0 {
+                    0
+                } else if delta > 0.0 {
+                    1
+                } else {
+                    -1
+                }
+            };
+
+            resolve_snap_for(
+                &self.state,
+                current,
+                projected,
+                Point::default(),
+                (dir(dx), dir(dy)),
+            )
+        } else {
+            Point::new(current.x + dx, current.y + dy)
+        };
+
+        let mut state = self.state.borrow_mut();
+        let animation = if has_snap {
+            Animation::ease_out(0.25)
+        } else {
+            Animation::ease_out(0.16)
+        };
+        let animate = has_snap || !event.precise;
+        let moved = state.scroll_to(target, animate.then_some(&animation));
 
         // At the end, an outer scroll view may take it.
         if !moved {
@@ -1646,11 +2409,171 @@ impl ScrollHandler {
 
         state.show_indicators();
         state.fade_indicators();
+        state.sync_observation(frame_time());
 
         EventResult {
             consumed: true,
             redraw: true,
             cancellable: false,
+        }
+    }
+
+    fn trackpad_scroll(&self, event: &ScrollEvent, now: f64) -> EventResult {
+        let (dx, dy) = {
+            let state = self.state.borrow();
+
+            (
+                if state.scrolls(Axis::Horizontal) {
+                    event.dx
+                } else {
+                    0.0
+                },
+                if state.scrolls(Axis::Vertical) {
+                    event.dy
+                } else {
+                    0.0
+                },
+            )
+        };
+
+        match event.phase {
+            GesturePhase::Began | GesturePhase::Changed => {
+                if dx == 0.0 && dy == 0.0 {
+                    return EventResult::NONE;
+                }
+
+                let mut state = self.state.borrow_mut();
+
+                if event.phase == GesturePhase::Began || !state.trackpad_scrolling {
+                    state.trackpad_velocity.clear();
+                }
+
+                let target = Point::new(state.target.x + dx, state.target.y + dy);
+                let moved = state.scroll_to(target, None);
+
+                if !moved {
+                    return EventResult::NONE;
+                }
+
+                state.trackpad_scrolling = true;
+                state.trackpad_velocity.push(now, dx, dy);
+                state.show_indicators();
+                state.sync_observation(frame_time());
+
+                EventResult {
+                    consumed: true,
+                    redraw: true,
+                    cancellable: false,
+                }
+            }
+            GesturePhase::Ended | GesturePhase::Cancelled => {
+                let cancelled = event.phase == GesturePhase::Cancelled;
+                let (was_trackpad, moved, has_snap, visual, vx, vy, max, scrolls_x, scrolls_y) = {
+                    let mut state = self.state.borrow_mut();
+                    let was_trackpad = state.trackpad_scrolling;
+                    let mut moved = false;
+
+                    if dx != 0.0 || dy != 0.0 {
+                        let target = Point::new(state.target.x + dx, state.target.y + dy);
+
+                        moved = state.scroll_to(target, None);
+
+                        if moved {
+                            state.trackpad_velocity.push(now, dx, dy);
+                        }
+                    }
+
+                    let (vx, vy) = if cancelled {
+                        (0.0, 0.0)
+                    } else {
+                        state.trackpad_velocity.velocity(now)
+                    };
+
+                    state.trackpad_scrolling = false;
+                    state.trackpad_velocity.clear();
+
+                    (
+                        was_trackpad,
+                        moved,
+                        state.snap_behavior.is_active(),
+                        state.offset(),
+                        vx,
+                        vy,
+                        state.max_offset(),
+                        state.scrolls(Axis::Horizontal),
+                        state.scrolls(Axis::Vertical),
+                    )
+                };
+
+                if !was_trackpad && !moved {
+                    return EventResult::NONE;
+                }
+
+                if has_snap {
+                    let projected = Point::new(
+                        if scrolls_x && max.x > 0.5 {
+                            ScrollMotion::projected_position(visual.x, vx, max.x)
+                        } else {
+                            0.0
+                        },
+                        if scrolls_y && max.y > 0.5 {
+                            ScrollMotion::projected_position(visual.y, vy, max.y)
+                        } else {
+                            0.0
+                        },
+                    );
+                    let snapped = resolve_snap_for(
+                        &self.state,
+                        visual,
+                        projected,
+                        Point::new(vx, vy),
+                        (0, 0),
+                    );
+                    let clock = frame_time();
+                    let mut state = self.state.borrow_mut();
+
+                    if scrolls_x && max.x > 0.5 {
+                        state
+                            .motion_x
+                            .start_to(visual.x, vx, snapped.x, max.x, clock);
+                    } else {
+                        state.motion_x.stop();
+                    }
+
+                    if scrolls_y && max.y > 0.5 {
+                        state
+                            .motion_y
+                            .start_to(visual.y, vy, snapped.y, max.y, clock);
+                    } else {
+                        state.motion_y.stop();
+                    }
+
+                    if !state.motion_x.is_active() && !state.motion_y.is_active() {
+                        state.overscroll = None;
+                        state.fade_indicators();
+                    }
+
+                    state.sync_observation(clock);
+
+                    return EventResult {
+                        consumed: true,
+                        redraw: true,
+                        cancellable: false,
+                    };
+                }
+
+                let mut state = self.state.borrow_mut();
+
+                state.fade_indicators();
+                state.sync_observation(frame_time());
+
+                EventResult {
+                    consumed: true,
+                    redraw: moved,
+                    cancellable: false,
+                }
+            }
+            GesturePhase::None => EventResult::NONE,
         }
     }
 }
@@ -1663,13 +2586,9 @@ impl EventHandler for ScrollHandler {
             return EventResult::NONE;
         }
 
-        let result = match event.phase {
-            GesturePhase::None
-            | GesturePhase::Began
-            | GesturePhase::Changed
-            | GesturePhase::Ended
-            | GesturePhase::Cancelled => self.wheel(event),
-        };
+        let result = self.wheel(event);
+
+        flush_notifications(&self.state);
 
         if result.redraw {
             self.moved();
@@ -1707,73 +2626,65 @@ impl EventHandler for ScrollHandler {
     }
 
     fn pointer(&mut self, event: &PointerEvent, bounds: Rect) -> EventResult {
-        let result = {
-            let mut state = self.state.borrow_mut();
+        let touch_scrolling = self.state.borrow().touch_scrolling;
+        let result = if touch_scrolling {
+            match event.kind {
+                PointerKind::Move => {
+                    let mut state = self.state.borrow_mut();
+                    let now = frame_time();
+                    let max = state.max_offset();
+                    let step_x = if state.scrolls(Axis::Horizontal) && max.x > 0.5 {
+                        -(event.window_location.x - state.touch_last.x)
+                    } else {
+                        0.0
+                    };
+                    let step_y = if state.scrolls(Axis::Vertical) && max.y > 0.5 {
+                        -(event.window_location.y - state.touch_last.y)
+                    } else {
+                        0.0
+                    };
 
-            if state.touch_scrolling {
-                match event.kind {
-                    PointerKind::Move => {
-                        let max = state.max_offset();
-                        let step_x = if state.scrolls(Axis::Horizontal) && max.x > 0.5 {
-                            -(event.window_location.x - state.touch_last.x)
+                    state.touch_last = event.window_location;
+                    state.velocity.push(now, step_x, step_y);
+                    state.raw_touch_offset.x += step_x;
+                    state.raw_touch_offset.y += step_y;
+
+                    let visual = Point::new(
+                        if state.scrolls(Axis::Horizontal) && max.x > 0.5 {
+                            rubber_band(state.raw_touch_offset.x, 0.0, max.x, state.viewport.width)
                         } else {
                             0.0
-                        };
-                        let step_y = if state.scrolls(Axis::Vertical) && max.y > 0.5 {
-                            -(event.window_location.y - state.touch_last.y)
+                        },
+                        if state.scrolls(Axis::Vertical) && max.y > 0.5 {
+                            rubber_band(state.raw_touch_offset.y, 0.0, max.y, state.viewport.height)
                         } else {
                             0.0
-                        };
+                        },
+                    );
+                    let clamped =
+                        Point::new(visual.x.clamp(0.0, max.x), visual.y.clamp(0.0, max.y));
 
-                        state.touch_last = event.window_location;
-                        state.velocity.push(frame_time(), step_x, step_y);
-                        state.raw_touch_offset.x += step_x;
-                        state.raw_touch_offset.y += step_y;
+                    state.overscroll = Some(visual);
+                    state.target = clamped;
+                    state.offset_x.set(clamped.x, None);
+                    state.offset_y.set(clamped.y, None);
+                    state.pinned = clamped.y >= max.y - 0.5;
+                    state.sync_observation(now);
 
-                        let visual = Point::new(
-                            if state.scrolls(Axis::Horizontal) && max.x > 0.5 {
-                                rubber_band(
-                                    state.raw_touch_offset.x,
-                                    0.0,
-                                    max.x,
-                                    state.viewport.width,
-                                )
-                            } else {
-                                0.0
-                            },
-                            if state.scrolls(Axis::Vertical) && max.y > 0.5 {
-                                rubber_band(
-                                    state.raw_touch_offset.y,
-                                    0.0,
-                                    max.y,
-                                    state.viewport.height,
-                                )
-                            } else {
-                                0.0
-                            },
-                        );
-                        let clamped =
-                            Point::new(visual.x.clamp(0.0, max.x), visual.y.clamp(0.0, max.y));
-
-                        state.overscroll = Some(visual);
-                        state.target = clamped;
-                        state.offset_x.set(clamped.x, None);
-                        state.offset_y.set(clamped.y, None);
-                        state.pinned = clamped.y >= max.y - 0.5;
-                        state.tell_offset();
-
-                        EventResult {
-                            consumed: true,
-                            redraw: true,
-                            cancellable: false,
-                        }
+                    EventResult {
+                        consumed: true,
+                        redraw: true,
+                        cancellable: false,
                     }
-                    PointerKind::Up if event.button != PointerButton::Left => {
-                        return EventResult::NONE;
-                    }
-                    PointerKind::Up | PointerKind::Cancel => {
-                        let cancelled = event.kind == PointerKind::Cancel;
-                        let now = frame_time();
+                }
+                PointerKind::Up if event.button != PointerButton::Left => {
+                    return EventResult::NONE;
+                }
+                PointerKind::Up | PointerKind::Cancel => {
+                    let cancelled = event.kind == PointerKind::Cancel;
+                    let now = frame_time();
+                    let (vx, vy, max, visual, has_snap, scrolls_x, scrolls_y) = {
+                        let mut state = self.state.borrow_mut();
                         let (vx, vy) = if cancelled {
                             (0.0, 0.0)
                         } else {
@@ -1781,17 +2692,66 @@ impl EventHandler for ScrollHandler {
                         };
                         let max = state.max_offset();
                         let visual = state.offset();
+                        let has_snap = state.snap_behavior.is_active();
+                        let scrolls_x = state.scrolls(Axis::Horizontal);
+                        let scrolls_y = state.scrolls(Axis::Vertical);
 
                         state.touch_scrolling = false;
                         state.velocity.clear();
 
-                        if state.scrolls(Axis::Horizontal) && max.x > 0.5 {
+                        (vx, vy, max, visual, has_snap, scrolls_x, scrolls_y)
+                    };
+
+                    if has_snap {
+                        let projected = Point::new(
+                            if scrolls_x && max.x > 0.5 {
+                                ScrollMotion::projected_position(visual.x, vx, max.x)
+                            } else {
+                                0.0
+                            },
+                            if scrolls_y && max.y > 0.5 {
+                                ScrollMotion::projected_position(visual.y, vy, max.y)
+                            } else {
+                                0.0
+                            },
+                        );
+                        let snapped = resolve_snap_for(
+                            &self.state,
+                            visual,
+                            projected,
+                            Point::new(vx, vy),
+                            (0, 0),
+                        );
+                        let mut state = self.state.borrow_mut();
+
+                        if scrolls_x && max.x > 0.5 {
+                            state.motion_x.start_to(visual.x, vx, snapped.x, max.x, now);
+                        } else {
+                            state.motion_x.stop();
+                        }
+
+                        if scrolls_y && max.y > 0.5 {
+                            state.motion_y.start_to(visual.y, vy, snapped.y, max.y, now);
+                        } else {
+                            state.motion_y.stop();
+                        }
+
+                        if !state.motion_x.is_active() && !state.motion_y.is_active() {
+                            state.overscroll = None;
+                            state.fade_indicators();
+                        }
+
+                        state.sync_observation(now);
+                    } else {
+                        let mut state = self.state.borrow_mut();
+
+                        if scrolls_x && max.x > 0.5 {
                             state.motion_x.start(visual.x, vx, max.x, now);
                         } else {
                             state.motion_x.stop();
                         }
 
-                        if state.scrolls(Axis::Vertical) && max.y > 0.5 {
+                        if scrolls_y && max.y > 0.5 {
                             state.motion_y.start(visual.y, vy, max.y, now);
                         } else {
                             state.motion_y.stop();
@@ -1802,89 +2762,119 @@ impl EventHandler for ScrollHandler {
                             state.fade_indicators();
                         }
 
-                        EventResult {
-                            consumed: true,
-                            redraw: true,
-                            cancellable: false,
-                        }
+                        state.sync_observation(now);
                     }
-                    _ => return EventResult::NONE,
+
+                    EventResult {
+                        consumed: true,
+                        redraw: true,
+                        cancellable: false,
+                    }
                 }
-            } else {
-                match event.kind {
-                    PointerKind::Down
-                        if event.button == PointerButton::Left
-                            && event.source != PointerSource::Touch =>
-                    {
-                        state.dragging = state.thumb_at(event.location, bounds);
+                _ => return EventResult::NONE,
+            }
+        } else {
+            match event.kind {
+                PointerKind::Down
+                    if event.button == PointerButton::Left
+                        && event.source != PointerSource::Touch =>
+                {
+                    let mut state = self.state.borrow_mut();
 
-                        if state.dragging.is_none() {
-                            return EventResult::NONE;
-                        }
+                    state.dragging = state.thumb_at(event.location, bounds);
 
-                        state.stop_motion();
-                        state.drag_start = event.location;
-                        state.drag_offset = state.target;
-                        state.show_indicators();
-
-                        EventResult {
-                            consumed: true,
-                            redraw: true,
-                            cancellable: false,
-                        }
-                    }
-                    PointerKind::Move => {
-                        let Some(axis) = state.dragging else {
-                            return EventResult::NONE;
-                        };
-
-                        let Some(thumb) =
-                            state.thumb(axis, bounds).filter(|thumb| thumb.travel > 0.0)
-                        else {
-                            return EventResult::consumed();
-                        };
-
-                        // The thumb follows the pointer: its travel is the whole range.
-                        let max = state.max_offset();
-                        let mut target = state.drag_offset;
-
-                        if axis == Axis::Vertical {
-                            target.y +=
-                                (event.location.y - state.drag_start.y) * max.y / thumb.travel;
-                        } else {
-                            target.x +=
-                                (event.location.x - state.drag_start.x) * max.x / thumb.travel;
-                        }
-
-                        state.scroll_to(target, None);
-
-                        EventResult {
-                            consumed: true,
-                            redraw: true,
-                            cancellable: false,
-                        }
-                    }
-                    PointerKind::Up if event.button != PointerButton::Left => {
+                    if state.dragging.is_none() {
                         return EventResult::NONE;
                     }
-                    PointerKind::Up | PointerKind::Cancel => {
+
+                    state.stop_motion();
+                    state.drag_start = event.location;
+                    state.drag_offset = state.target;
+                    state.show_indicators();
+                    state.sync_observation(frame_time());
+
+                    EventResult {
+                        consumed: true,
+                        redraw: true,
+                        cancellable: false,
+                    }
+                }
+                PointerKind::Move => {
+                    let mut state = self.state.borrow_mut();
+                    let Some(axis) = state.dragging else {
+                        return EventResult::NONE;
+                    };
+
+                    let Some(thumb) = state.thumb(axis, bounds).filter(|thumb| thumb.travel > 0.0)
+                    else {
+                        return EventResult::consumed();
+                    };
+
+                    // The thumb follows the pointer: its travel is the whole range.
+                    let max = state.max_offset();
+                    let mut target = state.drag_offset;
+
+                    if axis == Axis::Vertical {
+                        target.y += (event.location.y - state.drag_start.y) * max.y / thumb.travel;
+                    } else {
+                        target.x += (event.location.x - state.drag_start.x) * max.x / thumb.travel;
+                    }
+
+                    state.scroll_to(target, None);
+                    state.sync_observation(frame_time());
+
+                    EventResult {
+                        consumed: true,
+                        redraw: true,
+                        cancellable: false,
+                    }
+                }
+                PointerKind::Up if event.button != PointerButton::Left => {
+                    return EventResult::NONE;
+                }
+                PointerKind::Up | PointerKind::Cancel => {
+                    let (current, has_snap) = {
+                        let mut state = self.state.borrow_mut();
+
                         if state.dragging.take().is_none() {
                             return EventResult::NONE;
                         }
 
-                        state.fade_indicators();
+                        (state.target, state.snap_behavior.is_active())
+                    };
 
-                        EventResult {
-                            consumed: true,
-                            redraw: true,
-                            cancellable: false,
-                        }
+                    if has_snap {
+                        let snapped = resolve_snap_for(
+                            &self.state,
+                            current,
+                            current,
+                            Point::default(),
+                            (0, 0),
+                        );
+                        let mut state = self.state.borrow_mut();
+                        let animation = Animation::ease_out(0.25);
+
+                        state.scroll_to(snapped, Some(&animation));
+                        state.fade_indicators();
+                        state.sync_observation(frame_time());
+                    } else {
+                        let mut state = self.state.borrow_mut();
+
+                        state.fade_indicators();
+                        state.sync_observation(frame_time());
                     }
-                    _ => return EventResult::NONE,
+
+                    EventResult {
+                        consumed: true,
+                        redraw: true,
+                        cancellable: false,
+                    }
                 }
+                _ => return EventResult::NONE,
             }
         };
 
+        flush_notifications(&self.state);
         self.moved();
 
         result
@@ -1921,6 +2911,7 @@ impl EventHandler for ScrollHandler {
 
             state.show_indicators();
             state.fade_indicators();
+            state.sync_observation(frame_time());
 
             EventResult {
                 consumed: true,
@@ -1929,8 +2920,120 @@ impl EventHandler for ScrollHandler {
             }
         };
 
+        flush_notifications(&self.state);
         self.moved();
 
         result
     }
 }
+
+/// Transparent wrapper element marking its view as an explicit snap alignment target for
+/// [`ScrollSnapBehavior::ViewAligned`].
+struct ScrollTargetElement;
+
+impl ScrollTargetElement {
+    fn content(layout: &Layout<'_>, id: ElementId) -> Option<ElementId> {
+        layout.children(id).first().copied()
+    }
+}
+
+impl ElementKind for ScrollTargetElement {
+    fn name(&self) -> &'static str {
+        "ScrollTarget"
+    }
+
+    fn is_scroll_target(&self) -> bool {
+        true
+    }
+
+    fn wrapped_child(&self, layout: &Layout<'_>, id: ElementId) -> Option<ElementId> {
+        Self::content(layout, id)
+    }
+
+    fn measure(&mut self, layout: &mut Layout<'_>, id: ElementId, proposal: ProposedSize) -> Size {
+        Self::content(layout, id).map_or(Size::default(), |content| {
+            layout.size_that_fits(content, proposal)
+        })
+    }
+
+    fn arrange(
+        &mut self,
+        layout: &mut Layout<'_>,
+        id: ElementId,
+        bounds: Rect,
+        proposal: ProposedSize,
+    ) {
+        if let Some(content) = Self::content(layout, id) {
+            layout.place(content, Point::new(bounds.x, bounds.y), proposal);
+        }
+    }
+
+    fn paint(&mut self, layout: &mut Layout<'_>, id: ElementId, list: &mut DisplayList) {
+        if let Some(content) = Self::content(layout, id) {
+            layout.paint(content, list);
+        }
+    }
+
+    fn hit(
+        &mut self,
+        layout: &mut Layout<'_>,
+        id: ElementId,
+        point: Point,
+        path: &mut Vec<ElementId>,
+    ) -> bool {
+        Self::content(layout, id).is_some_and(|content| layout.hit_test(content, point, path))
+    }
+}
+
+struct ScrollTargetView {
+    content: View,
+}
+
+impl ViewNode for ScrollTargetView {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn lower(&self, context: &LowerContext) -> ElementId {
+        let id = context.tree().insert(ScrollTargetElement);
+
+        crate::view::update::watch_owned_children(context, id);
+
+        let child = self.content.lower_owned(context);
+
+        context.tree().attach(id, child);
+
+        id
+    }
+
+    fn update(
+        &self,
+        old: &dyn ViewNode,
+        id: ElementId,
+        _depth: usize,
+        context: &LowerContext,
+    ) -> bool {
+        let Some(old) = old
+            .as_any()
+            .and_then(|old| old.downcast_ref::<ScrollTargetView>())
+        else {
+            return false;
+        };
+
+        crate::view::update::update_only_child(&self.content, &old.content, id, context)
+    }
+}
+
+/// Scroll-related view modifiers.
+#[crate::dot_helpers]
+pub trait ScrollExt: IntoView + Sized {
+    /// Marks this view as an explicit snap alignment boundary for enclosing
+    /// [`ScrollView`]s configured with [`ScrollSnapBehavior::ViewAligned`].
+    fn scroll_target(self) -> View {
+        View::new(ScrollTargetView {
+            content: self.into_view(),
+        })
+    }
+}
+
+impl<V: IntoView> ScrollExt for V {}

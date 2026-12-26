@@ -17,11 +17,20 @@ use std::rc::Rc;
 /// gesture from enclosing scroll views.
 pub(crate) const TOUCH_DRAG_SLOP: f32 = 6.0;
 
-/// Primary motion axis for touch-vs-scroll disambiguation.
+/// Primary motion axis for touch-vs-scroll disambiguation and directional drag gestures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DragAxis {
+pub enum DragAxis {
     Horizontal,
     Vertical,
+}
+
+impl From<elg_geometry::Axis> for DragAxis {
+    fn from(axis: elg_geometry::Axis) -> Self {
+        match axis {
+            elg_geometry::Axis::Horizontal => Self::Horizontal,
+            elg_geometry::Axis::Vertical => Self::Vertical,
+        }
+    }
 }
 
 /// Outcome of feeding a touch move to [`AxisDragTracker::check_move`].
@@ -127,6 +136,10 @@ pub struct DragOptions {
     /// follows it. A press that moves sooner is left to the rest. 0 is no hold.
     pub hold: f64,
     pub hold_tolerance: f32,
+    /// When set, the drag only recognizes if initial movement past `minimum_distance` is primarily
+    /// along this axis. Movement starting along the orthogonal axis fails the drag cleanly so an
+    /// enclosing scroll view or orthogonal gesture can take over.
+    pub axis: Option<DragAxis>,
 }
 
 impl Default for DragOptions {
@@ -136,6 +149,7 @@ impl Default for DragOptions {
             button: PointerButton::Left,
             hold: 0.0,
             hold_tolerance: 10.0,
+            axis: None,
         }
     }
 }
@@ -193,6 +207,24 @@ impl DragGesture {
             options,
             ..Self::default()
         }
+    }
+
+    /// Requires movement to begin primarily along `axis`; orthogonal movement yields cleanly.
+    pub fn axis(mut self, axis: impl Into<DragAxis>) -> Self {
+        self.options.axis = Some(axis.into());
+
+        self
+    }
+
+    /// How far the pointer must move, in points, before the drag begins.
+    pub fn minimum_distance(mut self, distance: f32) -> Self {
+        self.options.minimum_distance = if distance.is_finite() {
+            distance.max(0.0)
+        } else {
+            0.0
+        };
+
+        self
     }
 
     /// Runs when the drag begins.
@@ -605,6 +637,7 @@ impl GestureRecognizer for DragRecognizer {
 
                 self.options().hold <= 0.0
                     && self.options().minimum_distance <= 0.0
+                    && self.options().axis.is_none()
                     && self.begin(event, frame)
             }
             PointerKind::Move => {
@@ -627,9 +660,38 @@ impl GestureRecognizer for DragRecognizer {
                     return false;
                 }
 
-                distance(event.window_location, self.start_window)
-                    >= self.options().minimum_distance
-                    && self.begin(event, frame)
+                let dx = event.window_location.x - self.start_window.x;
+                let dy = event.window_location.y - self.start_window.y;
+                let dist = dx.hypot(dy);
+                let threshold = self.options().minimum_distance.max(0.0);
+
+                if let Some(axis) = self.options().axis {
+                    let required = if threshold > 0.0 {
+                        threshold
+                    } else {
+                        f32::EPSILON
+                    };
+
+                    if dist < required {
+                        return false;
+                    }
+
+                    let (along, cross) = match axis {
+                        DragAxis::Horizontal => (dx.abs(), dy.abs()),
+                        DragAxis::Vertical => (dy.abs(), dx.abs()),
+                    };
+
+                    // Orthogonal movement: fail cleanly for the rest of this press.
+                    if cross > along {
+                        self.tracking = false;
+
+                        return false;
+                    }
+
+                    return self.begin(event, frame);
+                }
+
+                dist >= threshold && self.begin(event, frame)
             }
             PointerKind::Up | PointerKind::Cancel => {
                 self.reset();

@@ -260,6 +260,24 @@ pub trait ElementKind: Any {
         None
     }
 
+    /// Whether this element was explicitly marked as a scroll snap target (`.scroll_target()`).
+    fn is_scroll_target(&self) -> bool {
+        false
+    }
+
+    /// For a virtualized container along `axis`, returns the nearest item leading offset to
+    /// `local_projected` (or the next/previous offset relative to `local_current` when `step_dir`
+    /// is `+1` or `-1`), in the container's own content coordinates.
+    fn snap_nearest(
+        &self,
+        _axis: elg_geometry::Axis,
+        _local_projected: f32,
+        _local_current: f32,
+        _step_dir: i8,
+    ) -> Option<f32> {
+        None
+    }
+
     /// The lists inside that make their rows by what shows, which are laid out again when it
     /// changes.
     fn lists(&self) -> Vec<ElementId> {
