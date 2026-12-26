@@ -8,6 +8,7 @@ use crate::environment::prop::{IntoProp, Prop};
 use crate::graphics::paint::DisplayList;
 use crate::layout::Layout;
 use crate::scroll::{ScrollInfo, ScrollInfoKey};
+use crate::stacks::section::{PinState, PinnedHeaderElement};
 use crate::styles::theme::ThemeColor;
 use crate::tree::{Change, ElementId, ElementKind, WeakTreeRef};
 use crate::view::foreach::{ForEach, ForEachItem, ItemKey, RowBody};
@@ -80,6 +81,9 @@ enum Alignment1 {
     End,
 }
 
+/// Predicate identifying items whose headers stay pinned at the leading scroll edge.
+type PinnedHeaderPredicate = Rc<dyn Fn(&ItemKey) -> bool>;
+
 /// What both lazy stacks are made of.
 #[derive(Clone)]
 struct LazyStack {
@@ -87,6 +91,7 @@ struct LazyStack {
     alignment: Alignment1,
     spacing: Option<f32>,
     separators: Option<StackSeparators>,
+    pinned_headers: Option<PinnedHeaderPredicate>,
     list: ForEach,
 }
 
@@ -104,6 +109,7 @@ macro_rules! lazy_stack {
                     alignment: Alignment1::Middle,
                     spacing: None,
                     separators: None,
+                    pinned_headers: None,
                     list,
                 })
             }
@@ -126,6 +132,18 @@ macro_rules! lazy_stack {
             /// Where an item is in the room across the stack, where it is not as wide.
             pub fn alignment(mut self, alignment: $alignment) -> Self {
                 self.0.alignment = alignment.into_alignment();
+
+                self
+            }
+
+            /// Pins items whose keys match `is_header` to the leading edge of an enclosing
+            /// [`ScrollView`](crate::ScrollView) while their section is in sight, pushing each
+            /// header out smoothly when the next matching header approaches.
+            pub fn pinned_headers(
+                mut self,
+                is_header: impl Fn(&ItemKey) -> bool + 'static,
+            ) -> Self {
+                self.0.pinned_headers = Some(Rc::new(is_header));
 
                 self
             }
@@ -179,10 +197,19 @@ lazy_stack!(
     "Like a horizontal stack of a list, but only the views of the items in or near the visible part of the scroll view around are made; the sizes of the rest are estimated from those seen."
 );
 
-/// A row that is made: what its item was, and what it is made of.
+/// A row that is made: what its item was, what it is made of, and its optional sticky pin wrapper.
 struct Row {
     value: Option<Rc<dyn Any>>,
     body: RowBody,
+    pin: Option<(ElementId, Rc<RefCell<PinState>>)>,
+}
+
+impl Row {
+    /// The element directly attached to the lazy stack holder (`PinnedHeaderElement` when pinned,
+    /// or `body.element` otherwise).
+    fn slot(&self) -> ElementId {
+        self.pin.as_ref().map_or(self.body.element, |(id, _)| *id)
+    }
 }
 
 /// A row's key: the item's, and which item with that key it is.
@@ -195,6 +222,7 @@ struct Lazy {
     /// The thickness and the inset of the lines between rows, if there are any.
     separators: Option<(f32, f32)>,
     separator_color: Color,
+    pinned_headers: Option<PinnedHeaderPredicate>,
     items: Vec<ForEachItem>,
     /// For each item, how many before it have the same key.
     occurrences: Vec<usize>,
@@ -208,8 +236,8 @@ struct Lazy {
     known_count: usize,
     /// The items that are in the window of the last arrangement, which are to be made.
     window: BTreeSet<usize>,
-    /// The rows that are made and in the window, in order, as last placed.
-    shown: Vec<(usize, ElementId)>,
+    /// The rows that are made and in the window, in order, as last placed: `(index, slot, pinned)`.
+    shown: Vec<(usize, ElementId, bool)>,
     /// The first item in sight at the last arrangement and where it was then.
     anchor: Option<(ItemKey, f32)>,
     info: Option<Rc<dyn ScrollInfo>>,
@@ -295,7 +323,7 @@ impl Lazy {
             *count += 1;
         }
 
-        let (tree, holder, context, old_rows, warn_duplicate) = {
+        let (tree, holder, context, old_rows, warn_duplicate, pinned_pred, info, axis) = {
             let mut lazy = shared.borrow_mut();
             let warn = seen.len() != items.len() && !lazy.reported_duplicate;
 
@@ -309,6 +337,9 @@ impl Lazy {
                 lazy.context.clone(),
                 std::mem::take(&mut lazy.rows),
                 warn,
+                lazy.pinned_headers.clone(),
+                lazy.info.clone(),
+                lazy.axis,
             )
         };
 
@@ -324,9 +355,11 @@ impl Lazy {
 
         for ((key, occurrence), mut row) in old_rows {
             let item = first_with_key.get(&key).map(|&index| &items[index]);
+            let wants_pin = pinned_pred.as_ref().is_some_and(|pred| pred(&key));
+            let same_pin = row.pin.is_some() == wants_pin;
 
             match (item, &context) {
-                (Some(item), Some(context)) if occurrence == 0 => {
+                (Some(item), Some(context)) if occurrence == 0 && same_pin => {
                     match row
                         .body
                         .follow_with(&row.value, item, context, force_update)
@@ -338,11 +371,13 @@ impl Lazy {
 
                             drop(row.body);
 
-                            if let (Some(tree), Some(holder)) = (&tree, holder) {
-                                if tree.parent(old_element) == Some(holder) {
-                                    tree.replace_child(holder, old_element, new_element);
+                            let parent = row.pin.as_ref().map(|(id, _)| *id).or(holder);
+
+                            if let (Some(tree), Some(parent)) = (&tree, parent) {
+                                if tree.parent(old_element) == Some(parent) {
+                                    tree.replace_child(parent, old_element, new_element);
                                 } else {
-                                    tree.attach(holder, new_element);
+                                    tree.attach(parent, new_element);
                                     tree.remove(old_element);
                                 }
                             }
@@ -352,6 +387,7 @@ impl Lazy {
                                 Row {
                                     value: item.value.clone(),
                                     body: new_body,
+                                    pin: row.pin,
                                 },
                             );
                         }
@@ -361,13 +397,57 @@ impl Lazy {
                         }
                     }
                 }
-                _ => {
-                    let element = row.body.element;
+                (Some(item), Some(context)) if occurrence == 0 => {
+                    // Pinned status changed: rebuild into the appropriate slot wrapper.
+                    let old_slot = row.slot();
 
                     drop(row.body);
 
                     if let Some(tree) = &tree {
-                        tree.remove(element);
+                        tree.remove(old_slot);
+                    }
+
+                    let body = RowBody::make(item, context);
+                    let pin = if wants_pin {
+                        if let Some(tree) = &tree {
+                            let state =
+                                Rc::new(RefCell::new(PinState::new(info.clone(), axis, true)));
+                            let wrapper = tree.insert(PinnedHeaderElement { pin: state.clone() });
+
+                            tree.attach(wrapper, body.element);
+
+                            if let Some(holder) = holder {
+                                tree.attach(holder, wrapper);
+                            }
+
+                            Some((wrapper, state))
+                        } else {
+                            None
+                        }
+                    } else {
+                        if let (Some(tree), Some(holder)) = (&tree, holder) {
+                            tree.attach(holder, body.element);
+                        }
+
+                        None
+                    };
+
+                    kept_rows.insert(
+                        (key, occurrence),
+                        Row {
+                            value: item.value.clone(),
+                            body,
+                            pin,
+                        },
+                    );
+                }
+                _ => {
+                    let slot = row.slot();
+
+                    drop(row.body);
+
+                    if let Some(tree) = &tree {
+                        tree.remove(slot);
                     }
                 }
             }
@@ -395,13 +475,13 @@ impl Lazy {
             }
 
             // Keep surviving rows in `shown` so unconstrained cross-axis `measure` does not collapse to 0.
-            let mut shown: Vec<(usize, ElementId)> = Vec::new();
+            let mut shown: Vec<(usize, ElementId, bool)> = Vec::new();
 
             for (index, item) in items.iter().enumerate() {
                 let key = (item.key.clone(), occurrences[index]);
 
                 if let Some(row) = lazy.rows.get(&key) {
-                    shown.push((index, row.body.element));
+                    shown.push((index, row.slot(), row.pin.is_some()));
                 }
             }
 
@@ -420,7 +500,7 @@ impl Lazy {
     /// layout, as making views changes the tree, and without holding `shared` borrowed across user
     /// item construction or scope disposal.
     fn sync(shared: &Shared) {
-        let (tree, holder, context, gone_rows, to_make) = {
+        let (tree, holder, context, gone_rows, to_make, pinned_pred, info, axis) = {
             let mut lazy = shared.borrow_mut();
             let (Some(tree), Some(holder), Some(context)) = (
                 lazy.tree.as_ref().and_then(WeakTreeRef::upgrade),
@@ -464,27 +544,50 @@ impl Lazy {
                 }
             }
 
-            (tree, holder, context, gone_rows, to_make)
+            (
+                tree,
+                holder,
+                context,
+                gone_rows,
+                to_make,
+                lazy.pinned_headers.clone(),
+                lazy.info.clone(),
+                lazy.axis,
+            )
         };
 
         for row in gone_rows {
-            let element = row.body.element;
+            let slot = row.slot();
 
             drop(row.body);
-            tree.remove(element);
+            tree.remove(slot);
         }
 
         let mut made: Vec<(RowKey, Row)> = Vec::with_capacity(to_make.len());
 
         for (key, item) in to_make {
             let body = RowBody::make(&item, &context);
+            let is_pinned = pinned_pred.as_ref().is_some_and(|pred| pred(&key.0));
+            let pin = if is_pinned {
+                let state = Rc::new(RefCell::new(PinState::new(info.clone(), axis, true)));
+                let wrapper = tree.insert(PinnedHeaderElement { pin: state.clone() });
 
-            tree.attach(holder, body.element);
+                tree.attach(wrapper, body.element);
+                tree.attach(holder, wrapper);
+
+                Some((wrapper, state))
+            } else {
+                tree.attach(holder, body.element);
+
+                None
+            };
+
             made.push((
                 key,
                 Row {
                     value: item.value.clone(),
                     body,
+                    pin,
                 },
             ));
         }
@@ -507,7 +610,7 @@ impl Lazy {
                 .filter_map(|index| {
                     let key = (lazy.items[*index].key.clone(), lazy.occurrences[*index]);
 
-                    lazy.rows.get(&key).map(|row| row.body.element)
+                    lazy.rows.get(&key).map(Row::slot)
                 })
                 .collect();
 
@@ -515,10 +618,10 @@ impl Lazy {
         };
 
         for row in discarded {
-            let element = row.body.element;
+            let slot = row.slot();
 
             drop(row.body);
-            tree.remove(element);
+            tree.remove(slot);
         }
 
         tree.set_child_order(holder, &order);
@@ -579,6 +682,7 @@ impl ViewNode for LazyStack {
             spacing,
             separators,
             separator_color: Color::CLEAR,
+            pinned_headers: self.pinned_headers.clone(),
             items: Vec::new(),
             occurrences: Vec::new(),
             reported_duplicate: false,
@@ -748,12 +852,14 @@ impl ViewNode for LazyStack {
             let mut l = lazy.borrow_mut();
             let layout_changed = l.spacing.to_bits() != spacing.to_bits()
                 || l.alignment.to_bits() != alignment.to_bits()
-                || l.separators.map(|(t, _)| t.to_bits()) != separators.map(|(t, _)| t.to_bits());
+                || l.separators.map(|(t, _)| t.to_bits()) != separators.map(|(t, _)| t.to_bits())
+                || l.pinned_headers.is_some() != self.pinned_headers.is_some();
             let paint_changed = l.separators != separators;
 
             l.spacing = spacing;
             l.alignment = alignment;
             l.separators = separators;
+            l.pinned_headers = self.pinned_headers.clone();
             l.context = Some(row_context.with_spacer_axis(None));
 
             let same_info = match (&l.info, &new_info) {
@@ -762,6 +868,12 @@ impl ViewNode for LazyStack {
                 _ => false,
             };
             let old_info = if !same_info {
+                for row in l.rows.values() {
+                    if let Some((_, pin)) = &row.pin {
+                        pin.borrow_mut().info = new_info.clone();
+                    }
+                }
+
                 std::mem::replace(&mut l.info, new_info.clone())
             } else {
                 None
@@ -860,7 +972,7 @@ impl ElementKind for LazyElement {
                 .rows
                 .values()
                 .map(|row| {
-                    lazy.cross_of(layout.size_that_fits(row.body.element, lazy.item_proposal(None)))
+                    lazy.cross_of(layout.size_that_fits(row.slot(), lazy.item_proposal(None)))
                 })
                 .fold(0.0, f32::max),
         };
@@ -907,6 +1019,7 @@ impl ElementKind for LazyElement {
             size: f32,
             cross_offset: f32,
             index: usize,
+            pinned: bool,
         }
 
         // Cap zero-advance unmeasured items inside a scroll view so an empty-row list does not
@@ -915,8 +1028,30 @@ impl ElementKind for LazyElement {
 
         let in_scroll = lazy.info.is_some();
         let estimate = lazy.estimate();
+
+        // Pre-identify the active pinned header (if any) so it stays materialized even after
+        // scrolling past the normal half-viewport buffer.
+        let active_sticky = if let (Some(pred), Some(start)) = (&lazy.pinned_headers, visible_start)
+        {
+            let mut active = None;
+            let mut scan = 0.0_f64;
+
+            for index in 0..lazy.items.len() {
+                if pred(&lazy.items[index].key) && scan <= f64::from(start) {
+                    active = Some(index);
+                }
+
+                scan += f64::from(lazy.size_at(index, estimate) + lazy.spacing);
+            }
+
+            active
+        } else {
+            None
+        };
+
         let mut placements: Vec<Placement> = Vec::new();
         let mut window: BTreeSet<usize> = BTreeSet::new();
+        let mut sticky_positions: Vec<(usize, f32)> = Vec::new();
         let mut anchor_now = None;
         let mut size_changed = false;
         let mut zero_run = 0_usize;
@@ -924,11 +1059,24 @@ impl ElementKind for LazyElement {
 
         for index in 0..lazy.items.len() {
             let mut size = lazy.size_at(index, estimate);
+            let is_sticky = lazy
+                .pinned_headers
+                .as_ref()
+                .is_some_and(|pred| pred(&lazy.items[index].key));
 
-            if position + f64::from(size) >= low && position <= high {
+            if is_sticky {
+                sticky_positions.push((index, position as f32));
+            }
+
+            let in_window = (position + f64::from(size) >= low && position <= high)
+                || Some(index) == active_sticky;
+
+            if in_window {
                 let zero_step = size + lazy.spacing <= 0.0;
 
-                if !(in_scroll && zero_step && zero_run >= MAX_ZERO_WINDOW) {
+                if Some(index) == active_sticky
+                    || !(in_scroll && zero_step && zero_run >= MAX_ZERO_WINDOW)
+                {
                     window.insert(index);
 
                     if zero_step {
@@ -939,7 +1087,11 @@ impl ElementKind for LazyElement {
 
                     let key = (lazy.items[index].key.clone(), lazy.occurrences[index]);
 
-                    if let Some(element) = lazy.rows.get(&key).map(|row| row.body.element) {
+                    if let Some((element, pinned)) = lazy
+                        .rows
+                        .get(&key)
+                        .map(|row| (row.slot(), row.pin.is_some()))
+                    {
                         let actual = layout.size_that_fits(element, proposal);
                         let along = lazy.main_of(actual);
 
@@ -957,6 +1109,7 @@ impl ElementKind for LazyElement {
                             size,
                             cross_offset: (cross - lazy.cross_of(actual)) * lazy.alignment,
                             index,
+                            pinned,
                         });
                     }
                 }
@@ -972,6 +1125,12 @@ impl ElementKind for LazyElement {
 
             position += f64::from(size + lazy.spacing);
         }
+
+        let total_main = if lazy.items.is_empty() {
+            0.0
+        } else {
+            (position - f64::from(lazy.spacing)).max(0.0) as f32
+        };
 
         // Scroll anchoring: items above the first one in sight changed size, or were inserted, so
         // the scroll view moves by as much and nothing that shows jumps: the rows are placed where
@@ -999,9 +1158,17 @@ impl ElementKind for LazyElement {
                 let shifted_estimate = lazy.estimate();
                 let mut shifted_pos = 0.0_f64;
                 let mut shifted_zero = 0_usize;
+                let mut shifted_active_sticky = None;
 
                 for index in 0..lazy.items.len() {
                     let size = lazy.size_at(index, shifted_estimate);
+
+                    if let (Some(pred), Some(start)) = (&lazy.pinned_headers, visible_start)
+                        && pred(&lazy.items[index].key)
+                        && shifted_pos <= f64::from(start)
+                    {
+                        shifted_active_sticky = Some(index);
+                    }
 
                     if shifted_pos + f64::from(size) >= low && shifted_pos <= high {
                         let zero_step = size + lazy.spacing <= 0.0;
@@ -1019,11 +1186,17 @@ impl ElementKind for LazyElement {
 
                     shifted_pos += f64::from(size + lazy.spacing);
                 }
+
+                if let Some(sticky) = shifted_active_sticky {
+                    window.insert(sticky);
+                }
             }
         }
 
         lazy.anchor = None;
         lazy.shown.clear();
+
+        let bounds_origin = if vertical { bounds.y } else { bounds.x };
 
         for placed in &placements {
             let at = placed.position;
@@ -1034,7 +1207,30 @@ impl ElementKind for LazyElement {
             };
 
             layout.place(placed.element, point, proposal);
-            lazy.shown.push((placed.index, placed.element));
+            lazy.shown
+                .push((placed.index, placed.element, placed.pinned));
+
+            if placed.pinned {
+                let key = (
+                    lazy.items[placed.index].key.clone(),
+                    lazy.occurrences[placed.index],
+                );
+                let next_end = sticky_positions
+                    .iter()
+                    .find(|(sticky_idx, _)| *sticky_idx > placed.index)
+                    .map_or(total_main, |(_, pos)| *pos);
+
+                if let Some(Some((_, pin))) = lazy.rows.get(&key).map(|row| &row.pin) {
+                    let mut state = pin.borrow_mut();
+
+                    state.info = lazy.info.clone();
+                    state.axis = lazy.axis;
+                    state.pinned = true;
+                    state.header_origin = bounds_origin + placed.position;
+                    state.header_size = placed.size;
+                    state.section_end = bounds_origin + next_end;
+                }
+            }
 
             // The new anchor: the first row that reaches into what shows.
             if lazy.anchor.is_none()
@@ -1064,45 +1260,53 @@ impl ElementKind for LazyElement {
     fn paint(&mut self, layout: &mut Layout<'_>, id: ElementId, list: &mut DisplayList) {
         let lazy = self.lazy.borrow();
 
-        for (_, element) in &lazy.shown {
-            layout.paint(*element, list);
+        for (_, element, pinned) in &lazy.shown {
+            if !*pinned {
+                layout.paint(*element, list);
+            }
         }
 
-        let Some((thickness, inset)) = lazy.separators else {
-            return;
-        };
-        let bounds = layout.frame_of(id);
+        if let Some((thickness, inset)) = lazy.separators {
+            let bounds = layout.frame_of(id);
 
-        // In the middle of the space after each item but the last, across the stack.
-        for (index, element) in &lazy.shown {
-            if index + 1 >= lazy.items.len() {
-                continue;
+            // In the middle of the space after each item but the last, across the stack.
+            for (index, element, _) in &lazy.shown {
+                if index + 1 >= lazy.items.len() {
+                    continue;
+                }
+
+                let item = layout.frame_of(*element);
+                let line = if lazy.axis == Axis::Vertical {
+                    Rect::new(
+                        bounds.x + inset,
+                        item.max_y() + lazy.spacing / 2.0 - thickness / 2.0,
+                        bounds.width - inset,
+                        thickness,
+                    )
+                } else {
+                    Rect::new(
+                        item.max_x() + lazy.spacing / 2.0 - thickness / 2.0,
+                        bounds.y + inset,
+                        thickness,
+                        bounds.height - inset,
+                    )
+                };
+
+                list.commands.push(Command::Rect(RectCommand {
+                    rect: line,
+                    radii: CornerRadii::all(0.0),
+                    fill: ShapeStyle::Color(lazy.separator_color),
+                    border: Color::CLEAR,
+                    border_width: 0.0,
+                }));
             }
+        }
 
-            let item = layout.frame_of(*element);
-            let line = if lazy.axis == Axis::Vertical {
-                Rect::new(
-                    bounds.x + inset,
-                    item.max_y() + lazy.spacing / 2.0 - thickness / 2.0,
-                    bounds.width - inset,
-                    thickness,
-                )
-            } else {
-                Rect::new(
-                    item.max_x() + lazy.spacing / 2.0 - thickness / 2.0,
-                    bounds.y + inset,
-                    thickness,
-                    bounds.height - inset,
-                )
-            };
-
-            list.commands.push(Command::Rect(RectCommand {
-                rect: line,
-                radii: CornerRadii::all(0.0),
-                fill: ShapeStyle::Color(lazy.separator_color),
-                border: Color::CLEAR,
-                border_width: 0.0,
-            }));
+        // Pinned headers draw last so they stay in front of scrolling rows and separators.
+        for (_, element, pinned) in &lazy.shown {
+            if *pinned {
+                layout.paint(*element, list);
+            }
         }
     }
 
@@ -1113,17 +1317,30 @@ impl ElementKind for LazyElement {
         point: Point,
         path: &mut Vec<ElementId>,
     ) -> bool {
-        let shown: Vec<ElementId> = self
-            .lazy
-            .borrow()
-            .shown
-            .iter()
-            .rev()
-            .map(|(_, element)| *element)
-            .collect();
+        let (pinned, regular): (Vec<ElementId>, Vec<ElementId>) = {
+            let lazy = self.lazy.borrow();
+            let pinned = lazy
+                .shown
+                .iter()
+                .rev()
+                .filter(|(_, _, is_pinned)| *is_pinned)
+                .map(|(_, element, _)| *element)
+                .collect();
+            let regular = lazy
+                .shown
+                .iter()
+                .rev()
+                .filter(|(_, _, is_pinned)| !*is_pinned)
+                .map(|(_, element, _)| *element)
+                .collect();
 
-        shown
+            (pinned, regular)
+        };
+
+        // Pinned headers sit in front of scrolling content, so they receive hits first.
+        pinned
             .into_iter()
+            .chain(regular)
             .any(|element| layout.hit_test(element, point, path))
     }
 
@@ -1141,5 +1358,56 @@ impl ElementKind for LazyElement {
         }
 
         None
+    }
+
+    fn snap_nearest(
+        &self,
+        axis: Axis,
+        local_projected: f32,
+        local_current: f32,
+        step_dir: i8,
+    ) -> Option<f32> {
+        let lazy = self.lazy.borrow();
+
+        if axis != lazy.axis || lazy.items.is_empty() {
+            return None;
+        }
+
+        let estimate = lazy.estimate();
+        let mut position = 0.0_f64;
+        let mut best = 0.0_f32;
+        let mut best_dist = f32::INFINITY;
+        let mut next_after: Option<f32> = None;
+        let mut prev_before: Option<f32> = None;
+
+        for index in 0..lazy.items.len() {
+            let pos = position as f32;
+            let dist = (pos - local_projected).abs();
+
+            if dist < best_dist {
+                best_dist = dist;
+                best = pos;
+            }
+
+            if pos > local_current + 0.5 {
+                next_after = Some(next_after.map_or(pos, |current| current.min(pos)));
+            }
+
+            if pos < local_current - 0.5 {
+                prev_before = Some(prev_before.map_or(pos, |current| current.max(pos)));
+            }
+
+            position += f64::from(lazy.size_at(index, estimate) + lazy.spacing);
+        }
+
+        if step_dir > 0 && best <= local_current + 0.5 {
+            return Some(next_after.unwrap_or(best));
+        }
+
+        if step_dir < 0 && best >= local_current - 0.5 {
+            return Some(prev_before.unwrap_or(best));
+        }
+
+        Some(best)
     }
 }

@@ -21,6 +21,12 @@ const BOUNCE_SPRING: Spring = Spring {
     damping: 1.0,
 };
 
+/// Critically damped spring used to settle onto a snap target with carry-over velocity.
+const SNAP_SPRING: Spring = Spring {
+    response: 0.38,
+    damping: 1.0,
+};
+
 /// Rubber-band resistance constant (matches standard asymptotic overscroll feel).
 const RUBBER_BAND_COEFFICIENT: f32 = 0.55;
 
@@ -201,6 +207,13 @@ enum Phase {
         target: f64,
         last_time: f64,
     },
+    /// Critically damped spring settling onto a snap `target` inside `0.0..=max`.
+    Snap {
+        pos: f64,
+        vel: f64,
+        target: f64,
+        last_time: f64,
+    },
 }
 
 /// 1D scroll momentum and rubber-band snap-back controller.
@@ -220,9 +233,48 @@ impl ScrollMotion {
         }
     }
 
-    /// Whether momentum coasting or spring snap-back is still active.
+    /// Whether momentum coasting, snapping, or spring snap-back is still active.
     pub fn is_active(&self) -> bool {
         self.phase.is_some()
+    }
+
+    /// Whether the motion is currently springing back from overscroll past content bounds.
+    pub fn is_bouncing(&self) -> bool {
+        matches!(self.phase, Some(Phase::Bounce { .. }))
+    }
+
+    /// Whether the motion is currently settling onto a snap target.
+    pub fn is_snapping(&self) -> bool {
+        matches!(self.phase, Some(Phase::Snap { .. }))
+    }
+
+    /// The target position when bouncing or snapping, or `None` when coasting freely or idle.
+    pub fn target(&self) -> Option<f32> {
+        match self.phase {
+            Some(Phase::Bounce { target, .. } | Phase::Snap { target, .. }) => Some(target as f32),
+            Some(Phase::Decay { .. }) | None => None,
+        }
+    }
+
+    /// Projects where natural exponential decay from `(pos, vel)` would come to rest within
+    /// `0.0..=max`.
+    pub fn projected_position(pos: f32, vel: f32, max: f32) -> f32 {
+        if !pos.is_finite() || !max.is_finite() {
+            return 0.0;
+        }
+
+        let pos = f64::from(pos);
+        let vel = if vel.is_finite() { f64::from(vel) } else { 0.0 };
+        let max = f64::from(max).max(0.0);
+
+        if pos < 0.0 || pos > max || vel.abs() < STOP_VELOCITY {
+            return pos.clamp(0.0, max) as f32;
+        }
+
+        let signed_stop = vel.signum() * STOP_VELOCITY;
+        let distance = (vel - signed_stop) / DEFAULT_DECAY_RATE;
+
+        (pos + distance).clamp(0.0, max) as f32
     }
 
     /// Current velocity in points per second (0 when idle).
@@ -248,12 +300,69 @@ impl ScrollMotion {
 
         match &mut self.phase {
             Some(Phase::Decay { start_pos, .. }) => *start_pos += delta,
-            Some(Phase::Bounce { pos, target, .. }) => {
+            Some(Phase::Bounce { pos, target, .. } | Phase::Snap { pos, target, .. }) => {
                 *pos += delta;
                 *target += delta;
             }
             None => {}
         }
+    }
+
+    /// Begins a smooth critically damped spring from `pos` with carry-over velocity `vel` onto
+    /// `target` (clamped to `0.0..=max`). When released outside bounds, enters the bounce phase.
+    pub fn start_to(&mut self, pos: f32, vel: f32, target: f32, max: f32, now: f64) {
+        let pos = if pos.is_finite() { f64::from(pos) } else { 0.0 };
+        let vel = if vel.is_finite() { f64::from(vel) } else { 0.0 };
+        let max = if max.is_finite() {
+            f64::from(max).max(0.0)
+        } else {
+            0.0
+        };
+        let target = if target.is_finite() {
+            f64::from(target).clamp(0.0, max)
+        } else {
+            pos.clamp(0.0, max)
+        };
+
+        self.position = pos;
+        self.velocity = vel;
+
+        if !now.is_finite() {
+            self.phase = None;
+            self.velocity = 0.0;
+
+            return;
+        }
+
+        if pos < 0.0 || pos > max {
+            let outward = (pos < 0.0 && vel < 0.0) || (pos > max && vel > 0.0);
+            let start_vel = if outward { vel * 0.25 } else { vel };
+
+            self.velocity = start_vel;
+            self.phase = Some(Phase::Bounce {
+                pos,
+                vel: start_vel,
+                target,
+                last_time: now,
+            });
+
+            return;
+        }
+
+        if (pos - target).abs() < SETTLE_EPSILON && vel.abs() < SETTLE_VELOCITY {
+            self.position = target;
+            self.phase = None;
+            self.velocity = 0.0;
+
+            return;
+        }
+
+        self.phase = Some(Phase::Snap {
+            pos,
+            vel,
+            target,
+            last_time: now,
+        });
     }
 
     /// Begins inertial coasting or boundary snap-back from `pos` with release velocity `vel`
@@ -430,6 +539,33 @@ impl ScrollMotion {
 
                 Some(self.position as f32)
             }
+            Phase::Snap {
+                pos,
+                vel,
+                target,
+                last_time,
+            } => {
+                let target = target.clamp(0.0, max);
+                let dt = (now - last_time).max(0.0);
+                let (next_pos, next_vel) = SNAP_SPRING.step(pos, vel, target, dt);
+
+                self.position = next_pos;
+                self.velocity = next_vel;
+
+                if (next_pos - target).abs() < SETTLE_EPSILON && next_vel.abs() < SETTLE_VELOCITY {
+                    self.position = target;
+                    self.stop();
+                } else {
+                    self.phase = Some(Phase::Snap {
+                        pos: next_pos,
+                        vel: next_vel,
+                        target,
+                        last_time: now.max(last_time),
+                    });
+                }
+
+                Some(self.position as f32)
+            }
         }
     }
 }
@@ -575,5 +711,52 @@ mod tests {
         shifted.shift(50.0);
         let after = shifted.sample(1000.0, 0.0).unwrap();
         assert!((after - 150.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn projected_position_matches_decay_and_start_to_settles_smoothly() {
+        let projected = ScrollMotion::projected_position(0.0, 1000.0, 1000.0);
+        assert!(
+            (projected - 495.0).abs() < 1.0,
+            "expected ~495pt, got {projected}"
+        );
+        assert_eq!(ScrollMotion::projected_position(50.0, 5.0, 1000.0), 50.0);
+        assert_eq!(ScrollMotion::projected_position(-20.0, 0.0, 1000.0), 0.0);
+        assert_eq!(
+            ScrollMotion::projected_position(f32::NAN, 100.0, 1000.0),
+            0.0
+        );
+
+        let mut motion = ScrollMotion::new();
+        motion.start_to(120.0, 350.0, 200.0, 600.0, 0.0);
+        assert!(motion.is_active());
+        assert!(motion.is_snapping());
+        assert!(!motion.is_bouncing());
+        assert_eq!(motion.target(), Some(200.0));
+
+        let mut t = 0.0;
+        let mut last = 120.0;
+        for _ in 0..180 {
+            t += 1.0 / 60.0;
+            if let Some(pos) = motion.sample(600.0, t) {
+                last = pos;
+            } else {
+                break;
+            }
+        }
+
+        assert!(!motion.is_active());
+        assert!((last - 200.0).abs() < 0.01, "expected 200.0, got {last}");
+
+        // Released overscrolled enters bouncing phase toward clamped target.
+        motion.start_to(-30.0, 0.0, 0.0, 600.0, 0.0);
+        assert!(motion.is_bouncing());
+        assert!(!motion.is_snapping());
+
+        // Shift moves both position and snap target.
+        let mut shifted = ScrollMotion::new();
+        shifted.start_to(100.0, 0.0, 200.0, 600.0, 0.0);
+        shifted.shift(50.0);
+        assert_eq!(shifted.target(), Some(250.0));
     }
 }

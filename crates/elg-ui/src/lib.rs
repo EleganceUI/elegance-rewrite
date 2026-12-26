@@ -116,7 +116,7 @@ pub use events::focus::{
 pub use events::focus_ring::{FocusRingKey, FocusRingStyle, FocusRingTokens};
 pub use events::focus_scope::{FocusExt, FocusScopeOptions, FocusTrapOptions};
 pub use events::gestures::{
-    DragEvent, DragGesture, DragOptions, Gesture, LongPressGesture, LongPressOptions,
+    DragAxis, DragEvent, DragGesture, DragOptions, Gesture, LongPressGesture, LongPressOptions,
     MagnifyGesture, PhasedGesture, RotateGesture, TwoFingerDoubleTapGesture,
 };
 pub use events::handlers::EventExt;
@@ -216,11 +216,15 @@ pub use navigation::split::{
     SplitViewOptions, VSplitView,
 };
 pub use navigation::{NavigationStack, NavigationStackOptions, PageTransition, RouteTitle};
-pub use scroll::{ScrollAxes, ScrollPosition, ScrollView};
+pub use scroll::{
+    ScrollAxes, ScrollExt, ScrollMetrics, ScrollPhase, ScrollPosition, ScrollSnapBehavior,
+    ScrollSnapRequest, ScrollView,
+};
 pub use stacks::flow::{HFlow, HFlowLayout, VFlow, VFlowLayout};
 pub use stacks::grid::{GridItem, GridKind, GridTrack, grid_tracks_length, resolve_grid_tracks};
 pub use stacks::grid_view::{Grid, GridCell, GridExt, GridRow, HGrid, VGrid};
 pub use stacks::lazy::{LazyHStack, LazyVStack, StackSeparators};
+pub use stacks::section::Section;
 pub use stacks::{HStack, HStackLayout, Spacer, VStack, VStackLayout, ZStack, ZStackLayout};
 pub use styles::theme::{
     BlurTokens, ColorScheme, ColorSchemeKey, ForegroundKey, Theme, ThemeBlur, ThemeColor,
