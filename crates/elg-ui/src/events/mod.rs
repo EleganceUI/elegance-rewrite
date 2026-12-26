@@ -2,6 +2,7 @@
 
 pub(crate) mod callback;
 pub(crate) mod dispatcher;
+pub(crate) mod drag_drop;
 pub(crate) mod drop;
 pub(crate) mod event_element;
 pub(crate) mod focus;
@@ -497,6 +498,18 @@ pub trait EventHandler {
 
     /// What the view does with a drop, if it takes any.
     fn drop_binding(&self) -> Option<crate::events::drop::DropBinding> {
+        None
+    }
+
+    /// Takes the start payload of an in-app drag source that just activated.
+    #[doc(hidden)]
+    fn take_drag_start(&mut self) -> Option<crate::events::drag_drop::DragStart> {
+        None
+    }
+
+    /// What the view does as an in-app drop destination, if it is one.
+    #[doc(hidden)]
+    fn drop_destination_binding(&self) -> Option<crate::events::drag_drop::DropDestinationBinding> {
         None
     }
 

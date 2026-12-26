@@ -331,20 +331,64 @@ fn respan(tokens: TokenStream, span: proc_macro2::Span) -> TokenStream {
         .collect()
 }
 
-/// Splits a parenthesized argument list at top-level commas (keeping turbofish generics whole).
+/// Whether a single `|` following `prev` can open a closure parameter list (as opposed to bitwise OR).
+fn starts_closure_params(prev: Option<&TokenTree>) -> bool {
+    match prev {
+        None => true,
+        Some(TokenTree::Ident(ident)) => matches!(
+            ident.to_string().as_str(),
+            "move" | "async" | "static" | "return"
+        ),
+        Some(TokenTree::Punct(_)) => true,
+        Some(TokenTree::Group(_) | TokenTree::Literal(_)) => false,
+    }
+}
+
+/// Splits a parenthesized argument list at top-level commas (keeping turbofish generics and
+/// multi-parameter closure argument lists whole).
 pub fn split_commas(tokens: TokenStream) -> Vec<TokenStream> {
+    let items: Vec<TokenTree> = tokens.into_iter().collect();
     let mut parts = Vec::new();
     let mut current = TokenStream::new();
     let mut angle_depth = 0usize;
+    let mut in_closure_params = false;
+    let mut prev: Option<TokenTree> = None;
     let mut prev_colons = false;
     let mut prev_dash_joint = false;
-    for token in tokens {
-        match &token {
-            TokenTree::Punct(p) if p.as_char() == ',' && angle_depth == 0 => {
+    let mut i = 0;
+
+    while i < items.len() {
+        let token = &items[i];
+
+        match token {
+            TokenTree::Punct(p) if p.as_char() == ',' && angle_depth == 0 && !in_closure_params => {
                 parts.push(std::mem::take(&mut current));
+                prev = None;
                 prev_colons = false;
                 prev_dash_joint = false;
+                i += 1;
                 continue;
+            }
+            TokenTree::Punct(p)
+                if p.as_char() == '|'
+                    && p.spacing() == Spacing::Joint
+                    && !in_closure_params
+                    && matches!(items.get(i + 1), Some(TokenTree::Punct(next)) if next.as_char() == '|') =>
+            {
+                // `||`: zero-argument closure or logical OR, never opens a comma-separated param list.
+                current.extend([items[i].clone(), items[i + 1].clone()]);
+                prev = Some(items[i + 1].clone());
+                prev_colons = false;
+                prev_dash_joint = false;
+                i += 2;
+                continue;
+            }
+            TokenTree::Punct(p) if p.as_char() == '|' && angle_depth == 0 => {
+                if in_closure_params {
+                    in_closure_params = false;
+                } else if starts_closure_params(prev.as_ref()) {
+                    in_closure_params = true;
+                }
             }
             TokenTree::Punct(p) if p.as_char() == '<' && (prev_colons || angle_depth > 0) => {
                 angle_depth += 1
@@ -354,16 +398,21 @@ pub fn split_commas(tokens: TokenStream) -> Vec<TokenStream> {
             }
             _ => {}
         }
-        prev_colons = matches!(&token, TokenTree::Punct(p) if p.as_char() == ':');
+
+        prev_colons = matches!(token, TokenTree::Punct(p) if p.as_char() == ':');
         prev_dash_joint = matches!(
-            &token,
+            token,
             TokenTree::Punct(p) if p.as_char() == '-' && p.spacing() == Spacing::Joint
         );
-        current.extend([token]);
+        prev = Some(token.clone());
+        current.extend([token.clone()]);
+        i += 1;
     }
+
     if !current.is_empty() {
         parts.push(current);
     }
+
     parts
 }
 
@@ -421,5 +470,20 @@ mod tests {
             assert!(!has_shorthand(tokens.clone()), "{source}");
             assert_eq!(rewrite(tokens.clone()).to_string(), tokens.to_string());
         }
+    }
+
+    #[test]
+    fn split_commas_keeps_multi_arg_closures_whole_and_splits_bitwise_or() {
+        let parts = split_commas(
+            "move |a: String, b| { true }, is_targeted: flag, validate: |x, y| x > y, flags: A | B, preview: || View()"
+                .parse()
+                .unwrap(),
+        );
+
+        assert_eq!(parts.len(), 5, "{parts:?}");
+        assert_eq!(named(&parts[1]).unwrap().0, "is_targeted");
+        assert_eq!(named(&parts[2]).unwrap().0, "validate");
+        assert_eq!(named(&parts[3]).unwrap().0, "flags");
+        assert_eq!(named(&parts[4]).unwrap().0, "preview");
     }
 }

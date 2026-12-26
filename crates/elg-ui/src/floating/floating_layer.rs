@@ -43,6 +43,8 @@ struct OwnPanel {
     full_window: bool,
     /// Where focus was before it opened, which gets it back.
     before: Option<SavedFocus>,
+    /// Window-space origin for a non-anchored overlay (such as a drag preview) that tracks a point.
+    free_position: Option<Rc<Cell<Point>>>,
 }
 
 enum EntryKind {
@@ -309,10 +311,69 @@ impl FloatingLayer {
                 motion: panel.motion,
                 full_window: panel.full_window,
                 before: panel.before,
+                free_position: None,
             })),
         });
 
         token
+    }
+
+    /// Shows a non-interactive overlay at `position` in window coordinates (such as a drag
+    /// preview) without stealing focus, hit testing, or Escape/outside-click dismissal.
+    pub(crate) fn add_overlay(
+        &self,
+        element: ElementId,
+        scope: Scope,
+        position: Rc<Cell<Point>>,
+    ) -> u64 {
+        let token = self.0.next_token.get();
+
+        self.0.next_token.set(token + 1);
+
+        if let (Some(tree), Some(id)) = (self.0.tree.upgrade(), self.0.id.get()) {
+            tree.attach(id, element);
+            tree.invalidate_layout(id);
+        }
+
+        let Some(anchor) = self.0.id.get() else {
+            return token;
+        };
+
+        self.0.entries.borrow_mut().push(LayerEntry {
+            token,
+            dismiss: FloatingDismiss {
+                outside_click: false,
+                escape: false,
+                out_of_sight: false,
+            },
+            dismissed: None,
+            interactive: false,
+            element,
+            holds_scrolls: false,
+            kind: EntryKind::Own(Box::new(OwnPanel {
+                anchor,
+                placement: FloatingPlacement::default(),
+                scope: Some(scope),
+                menu_level: None,
+                opened_at: None,
+                side: Cell::default(),
+                stub: None,
+                motion: None,
+                full_window: false,
+                before: None,
+                free_position: Some(position),
+            })),
+        });
+
+        token
+    }
+
+    /// Requests a layout/repaint pass so pointer-tracking overlays reposition on the next frame.
+    pub(crate) fn invalidate_overlay(&self) {
+        if let (Some(tree), Some(id)) = (self.0.tree.upgrade(), self.0.id.get()) {
+            tree.invalidate_layout(id);
+            tree.invalidate_paint(id);
+        }
     }
 
     /// An entry for what a container shows. Returns its token.
@@ -634,7 +695,7 @@ impl FloatingLayer {
         self.0.entries.borrow().iter().find_map(|entry| {
             let panel = entry.own()?;
 
-            (entry.element == element && !panel.full_window)
+            (entry.element == element && !panel.full_window && panel.free_position.is_none())
                 .then_some((panel.anchor, panel.menu_level.is_some()))
         })
     }
@@ -954,16 +1015,19 @@ impl FloatingLayerElement {
         bounds: Rect,
         in_layout: bool,
     ) {
+        struct PanelFollow {
+            element: ElementId,
+            anchor: ElementId,
+            placement: FloatingPlacement,
+            opened_at: Option<OpenedAt>,
+            full_window: bool,
+            free_position: Option<Rc<Cell<Point>>>,
+        }
+
         // The anchors are where they are drawn, and what is shown here is drawn moved by what moves
         // this layer, so it is put that much back.
         let moved = layout.drawn_shift(id);
-        let panels: Vec<(
-            ElementId,
-            ElementId,
-            FloatingPlacement,
-            Option<OpenedAt>,
-            bool,
-        )> = self
+        let panels: Vec<PanelFollow> = self
             .layer
             .0
             .entries
@@ -972,17 +1036,57 @@ impl FloatingLayerElement {
             .filter_map(|entry| {
                 let panel = entry.own()?;
 
-                Some((
-                    entry.element,
-                    panel.anchor,
-                    panel.placement,
-                    panel.opened_at.clone(),
-                    panel.full_window,
-                ))
+                Some(PanelFollow {
+                    element: entry.element,
+                    anchor: panel.anchor,
+                    placement: panel.placement,
+                    opened_at: panel.opened_at.clone(),
+                    full_window: panel.full_window,
+                    free_position: panel.free_position.clone(),
+                })
             })
             .collect();
 
-        for (element, anchor, placement, opened_at, full_window) in panels {
+        for PanelFollow {
+            element,
+            anchor,
+            placement,
+            opened_at,
+            full_window,
+            free_position,
+        } in panels
+        {
+            if let Some(position) = free_position {
+                if !in_layout {
+                    continue;
+                }
+
+                let mut size = layout.size_that_fits(element, ProposedSize::default());
+
+                if size.width > bounds.width || size.height > bounds.height {
+                    size = layout.size_that_fits(
+                        element,
+                        ProposedSize {
+                            width: Some(size.width.min(bounds.width)),
+                            height: Some(size.height.min(bounds.height)),
+                        },
+                    );
+                }
+
+                let origin = position.get();
+                let at = Point::new(origin.x - moved.x, origin.y - moved.y);
+
+                layout.place(
+                    element,
+                    at,
+                    ProposedSize {
+                        width: Some(size.width),
+                        height: Some(size.height),
+                    },
+                );
+                continue;
+            }
+
             if !layout.contains(anchor) || (!in_layout && layout.needs_arrange(element)) {
                 continue;
             }
