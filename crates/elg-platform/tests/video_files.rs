@@ -74,8 +74,14 @@ fn open(path: &Path) -> VideoPlayer {
 fn a_video_opens_paused_and_knows_its_length_and_the_size_of_its_picture() {
     let player = open(&second());
 
-    assert!(pump_until(20, || player.is_ready()
-        && player.natural_size().width > 0.0));
+    assert!(
+        pump_until(20, || player.is_ready()
+            && player.natural_size().width > 0.0),
+        "paused open: ready={}, size={:?}, error={:?}",
+        player.is_ready(),
+        player.natural_size(),
+        player.error()
+    );
     assert!(!player.is_playing());
     assert_eq!(player.error(), "");
     assert_eq!(player.natural_size(), Size::new(64.0, 48.0));
@@ -242,7 +248,23 @@ const TESTS: &[Test] = &[
 fn has_a_player() -> bool {
     let player = open(&second());
 
-    pump_until(20, || player.is_ready() || !player.error().is_empty());
+    // Let Media Foundation finish its first open before dropping the probe and timing a fresh player.
+    let started = Instant::now();
+    let timeout = if cfg!(windows) { 60 } else { 20 };
+    let resolved = pump_until(timeout, || player.is_ready() || !player.error().is_empty());
+
+    if cfg!(windows) {
+        println!(
+            "video_files: Media Foundation probe after {:?}: ready={}, error={:?}",
+            started.elapsed(),
+            player.is_ready(),
+            player.error()
+        );
+        assert!(
+            resolved,
+            "Media Foundation probe timed out after {timeout}s"
+        );
+    }
 
     let missing = player
         .error()

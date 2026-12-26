@@ -1484,11 +1484,10 @@ fn removing_a_window_drops_its_held_image_before_dropping_its_presenter() {
 fn set_hand_over_holds_every_frame_and_unasked_redraw_and_wakes_the_ui_thread() {
     let Some(h) = start() else { return };
     let record = h.add(1);
-    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let wakes = woken.clone();
+    let (wake, woken) = mpsc::channel();
 
     h.mailbox.set_results_waker(Arc::new(move || {
-        wakes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = wake.send(());
     }));
 
     // Not waiting on results: the waker must still fire whenever an image is held for the UI thread.
@@ -1524,10 +1523,10 @@ fn set_hand_over_holds_every_frame_and_unasked_redraw_and_wakes_the_ui_thread() 
     h.wait(seq);
 
     assert_eq!(count(&record), 0, "not presented directly by render thread");
-    assert!(
-        woken.load(std::sync::atomic::Ordering::SeqCst) >= 1,
-        "UI thread woken for held image"
-    );
+    // The mailbox marks the sequence done before calling the waker outside its lock.
+    woken
+        .recv_timeout(LONG)
+        .expect("UI thread woken for held image");
 
     // Size-filtered take rejects mismatched sizes without dropping the held image.
     assert!(
@@ -1545,20 +1544,11 @@ fn set_hand_over_holds_every_frame_and_unasked_redraw_and_wakes_the_ui_thread() 
     assert_eq!(count(&record), 1);
 
     // An unasked background redraw (new video frame) must also be held and wake the UI thread.
-    let wakes_before = woken.load(std::sync::atomic::Ordering::SeqCst);
     source.show(2, 255);
 
-    let deadline = Instant::now() + LONG;
-    while woken.load(std::sync::atomic::Ordering::SeqCst) == wakes_before
-        && Instant::now() < deadline
-    {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-
-    assert!(
-        woken.load(std::sync::atomic::Ordering::SeqCst) > wakes_before,
-        "UI thread woken for held unasked redraw"
-    );
+    woken
+        .recv_timeout(LONG)
+        .expect("UI thread woken for held unasked redraw");
     assert_eq!(
         count(&record),
         1,
