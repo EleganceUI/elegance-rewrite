@@ -4,8 +4,8 @@
 use elg_core::{Error, ErrorKind};
 use elg_geometry::{Alignment, Point, ProposedSize, Rect, Size};
 use elg_ui::{
-    ContentMode, ElementId, ElementKind, EnvironmentValues, FlexibleFrameOptions, FrameOptions,
-    IntoView, Layout, LowerContext, Mount, Rectangle, TreeRef, View, ViewExt, ViewNode,
+    ContentMode, ElementId, ElementKind, EnvironmentValues, FlexibleFrameOptions, IntoView, Layout,
+    LowerContext, Mount, Rectangle, TreeRef, View, ViewExt, ViewNode,
 };
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -75,12 +75,19 @@ fn recorder(width: f32, height: f32) -> (View, Rc<RefCell<Vec<ProposedSize>>>) {
 }
 
 fn width_range(min: Option<f32>, ideal: Option<f32>, max: Option<f32>) -> FlexibleFrameOptions {
-    FlexibleFrameOptions {
-        min_width: min,
-        ideal_width: ideal,
-        max_width: max,
-        ..FlexibleFrameOptions::default()
+    let mut options = FlexibleFrameOptions::default();
+
+    if let Some(min) = min {
+        options = options.min_width(min);
     }
+    if let Some(ideal) = ideal {
+        options = options.ideal_width(ideal);
+    }
+    if let Some(max) = max {
+        options = options.max_width(max);
+    }
+
+    options
 }
 
 #[test]
@@ -126,14 +133,12 @@ fn a_frame_with_only_an_ideal_length_uses_it_where_nothing_is_offered() {
 #[test]
 fn a_flexible_frame_aligns_its_content() {
     let tree = TreeRef::new();
-    let view = Rectangle
-        .frame(20.0, 20.0)
-        .frame_flexible(FlexibleFrameOptions {
-            max_width: Some(INFINITY),
-            max_height: Some(INFINITY),
-            alignment: Alignment::BOTTOM_TRAILING,
-            ..FlexibleFrameOptions::default()
-        });
+    let view = Rectangle.frame(20.0, 20.0).frame_flexible(
+        FlexibleFrameOptions::default()
+            .max_width(INFINITY)
+            .max_height(INFINITY)
+            .alignment(Alignment::BOTTOM_TRAILING),
+    );
     let mounted = mount(&tree, &view);
     let root = mounted.root();
 
@@ -279,17 +284,12 @@ fn an_aspect_ratio_that_is_not_positive_and_finite_is_refused() {
 fn fixed_dimensions_and_ranges_compose() {
     // A frame of 50 by 50 inside a flexible one that is allowed to grow keeps the content's size.
     let view = Rectangle
-        .frame_with(|_| FrameOptions {
-            width: Some(50.0),
-            height: Some(50.0),
-            alignment: Alignment::CENTER,
-            ..FrameOptions::default()
-        })
-        .frame_flexible(FlexibleFrameOptions {
-            max_width: Some(INFINITY),
-            max_height: Some(INFINITY),
-            ..FlexibleFrameOptions::default()
-        });
+        .frame_with(|o| o.width(50.0).height(50.0).alignment(Alignment::CENTER))
+        .frame_flexible(
+            FlexibleFrameOptions::default()
+                .max_width(INFINITY)
+                .max_height(INFINITY),
+        );
 
     assert_eq!(size_of(&view, both(200.0, 100.0)), Size::new(200.0, 100.0));
     assert_eq!(

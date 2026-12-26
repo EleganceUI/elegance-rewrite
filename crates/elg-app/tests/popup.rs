@@ -874,12 +874,12 @@ fn ends_of_a_popover_that_moves_down(overflow: FloatingOverflow) -> (f32, f32) {
             move |options| options.padded(false).overflow(overflow),
         )
         .offset(0.0, move || at.get())
-        .frame_flexible(elg_ui::FlexibleFrameOptions {
-            max_width: Some(f32::INFINITY),
-            max_height: Some(f32::INFINITY),
-            alignment: elg_geometry::Alignment::TOP,
-            ..elg_ui::FlexibleFrameOptions::default()
-        });
+        .frame_flexible(
+            elg_ui::FlexibleFrameOptions::default()
+                .max_width(f32::INFINITY)
+                .max_height(f32::INFINITY)
+                .alignment(elg_geometry::Alignment::TOP),
+        );
 
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(4));

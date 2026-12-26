@@ -544,12 +544,8 @@ fn scroll_view_and_lazy_stack_preserve_scroll_offset_and_rows_across_updates() {
             items,
             |item| *item,
             move |item| {
-                Text::new(move || format!("row-{}-v{v}", item.get())).frame_flexible(
-                    elg_ui::FlexibleFrameOptions {
-                        min_height: Some(30.0),
-                        ..elg_ui::FlexibleFrameOptions::default()
-                    },
-                )
+                Text::new(move || format!("row-{}-v{v}", item.get()))
+                    .frame_flexible(elg_ui::FlexibleFrameOptions::default().min_height(30.0))
             },
         )))
         .position(pos_in.clone())
@@ -599,21 +595,17 @@ fn split_view_preserves_dragged_divider_position_and_active_drag_across_updates(
         HSplitView::new()
             .pane(
                 Text::new(if v == 0 { "left-0" } else { "left-1" }).frame_flexible(
-                    elg_ui::FlexibleFrameOptions {
-                        min_width: Some(40.0),
-                        ideal_width: Some(100.0),
-                        max_width: Some(160.0),
-                        ..elg_ui::FlexibleFrameOptions::default()
-                    },
+                    elg_ui::FlexibleFrameOptions::default()
+                        .min_width(40.0)
+                        .ideal_width(100.0)
+                        .max_width(160.0),
                 ),
             )
             .pane(
                 Text::new(if v == 0 { "right-0" } else { "right-1" }).frame_flexible(
-                    elg_ui::FlexibleFrameOptions {
-                        min_width: Some(40.0),
-                        max_width: Some(f32::INFINITY),
-                        ..elg_ui::FlexibleFrameOptions::default()
-                    },
+                    elg_ui::FlexibleFrameOptions::default()
+                        .min_width(40.0)
+                        .max_width(f32::INFINITY),
                 ),
             )
             .frame(200.0, 100.0)

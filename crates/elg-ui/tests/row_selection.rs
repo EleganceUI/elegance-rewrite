@@ -624,10 +624,7 @@ fn golden_rows(chosen: Option<i32>) -> Window {
             |item| *item,
             |item| {
                 elg_ui::Text::new(format!("Row {item}")).frame_flexible(
-                    elg_ui::FlexibleFrameOptions {
-                        max_width: Some(f32::INFINITY),
-                        ..Default::default()
-                    },
+                    elg_ui::FlexibleFrameOptions::default().max_width(f32::INFINITY),
                 )
             },
         ))

@@ -98,24 +98,24 @@ impl Separator {
 
         match self.axis {
             Axis::Horizontal => line
-                .frame_flexible(FlexibleFrameOptions {
-                    max_width: Some(f32::INFINITY),
-                    min_height: Some(thickness),
-                    max_height: Some(thickness),
-                    ..FlexibleFrameOptions::default()
-                })
+                .frame_flexible(
+                    FlexibleFrameOptions::default()
+                        .max_width(f32::INFINITY)
+                        .min_height(thickness)
+                        .max_height(thickness),
+                )
                 .padding_insets(EdgeInsets {
                     leading: inset,
                     trailing: inset,
                     ..EdgeInsets::default()
                 }),
             Axis::Vertical => line
-                .frame_flexible(FlexibleFrameOptions {
-                    min_width: Some(thickness),
-                    max_width: Some(thickness),
-                    max_height: Some(f32::INFINITY),
-                    ..FlexibleFrameOptions::default()
-                })
+                .frame_flexible(
+                    FlexibleFrameOptions::default()
+                        .min_width(thickness)
+                        .max_width(thickness)
+                        .max_height(f32::INFINITY),
+                )
                 .padding_insets(EdgeInsets {
                     top: inset,
                     bottom: inset,

@@ -4,8 +4,9 @@
 use crate::dsl::{ElgChildren, ElgNew};
 use elg_reactive::{Binding, Computed, State};
 use elg_ui::{
-    Button, ForEach, Grid, GridRow, HFlow, HStack, IntoItemKey, IntoLabel, IntoProp, IntoView,
-    Prop, Rectangle, RunStyle, Spacer, StyledText, Text, TextRun, VFlow, VStack, View, ZStack,
+    Button, ForEach, GeometryProxy, GeometryReader, Grid, GridRow, HFlow, HStack, IntoItemKey,
+    IntoLabel, IntoProp, IntoView, LayoutAxes, Prop, Rectangle, RunStyle, Spacer, StyledText, Text,
+    TextRun, VFlow, VStack, View, ViewThatFits, ZStack,
 };
 use std::rc::Rc;
 
@@ -109,7 +110,57 @@ macro_rules! container_views {
     )*};
 }
 
-container_views!(VStack, HStack, ZStack, HFlow, VFlow, Grid, GridRow);
+container_views!(
+    VStack,
+    HStack,
+    ZStack,
+    HFlow,
+    VFlow,
+    Grid,
+    GridRow,
+    ViewThatFits
+);
+
+/// `ViewThatFits(.horizontal) { ... }` of the DSL: constrained to the given axes.
+impl<A: Into<LayoutAxes>> ElgNew<(A,)> for ViewThatFits {
+    type Out = ViewThatFits;
+
+    fn elg_new((axes,): (A,)) -> ViewThatFits {
+        ViewThatFits::in_axes(axes)
+    }
+}
+
+/// `GeometryReader { geo in ... }` of the DSL, before its content block is given.
+pub struct GeometryReaderBuilder {
+    _private: (),
+}
+
+impl ElgNew<()> for GeometryReader {
+    type Out = GeometryReaderBuilder;
+
+    fn elg_new((): ()) -> GeometryReaderBuilder {
+        GeometryReaderBuilder { _private: () }
+    }
+}
+
+impl GeometryReaderBuilder {
+    /// The view built from the reader's reactive [`GeometryProxy`].
+    pub fn elg_content<V: IntoView>(
+        self,
+        content: impl Fn(GeometryProxy) -> V + 'static,
+    ) -> GeometryReader {
+        GeometryReader::new(content)
+    }
+}
+
+/// `GeometryReader(|geo| ...)` of the DSL: direct closure form.
+impl<F: Fn(GeometryProxy) -> V + 'static, V: IntoView> ElgNew<(F,)> for GeometryReader {
+    type Out = GeometryReader;
+
+    fn elg_new((content,): (F,)) -> GeometryReader {
+        GeometryReader::new(content)
+    }
+}
 
 /// Makes a view of the children of a block that takes exactly one.
 #[allow(dead_code)]

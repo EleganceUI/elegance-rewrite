@@ -247,14 +247,12 @@ impl LinkStyle for DefaultLinkStyle {
             }
         });
 
-        let line = Rectangle
-            .fill(underline)
-            .frame_flexible(FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                min_height: Some(1.0),
-                max_height: Some(1.0),
-                ..FlexibleFrameOptions::default()
-            });
+        let line = Rectangle.fill(underline).frame_flexible(
+            FlexibleFrameOptions::default()
+                .max_width(f32::INFINITY)
+                .min_height(1.0)
+                .max_height(1.0),
+        );
 
         link.label()
             .foreground_style(foreground)

@@ -1040,11 +1040,11 @@ impl MenuBar {
             .child(self.view(false))
             .child(
                 content
-                    .frame_flexible(crate::layout::modifiers::FlexibleFrameOptions {
-                        max_width: Some(f32::INFINITY),
-                        max_height: Some(f32::INFINITY),
-                        ..Default::default()
-                    })
+                    .frame_flexible(
+                        crate::layout::modifiers::FlexibleFrameOptions::default()
+                            .max_width(f32::INFINITY)
+                            .max_height(f32::INFINITY),
+                    )
                     .layout_value::<WindowContentKey>(()),
             )
             .into_view()

@@ -188,6 +188,16 @@ pub struct CornerRadii {
 }
 
 impl CornerRadii {
+    /// A radius for each corner, clockwise from top-left.
+    pub const fn new(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> Self {
+        Self {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        }
+    }
+
     /// The same radius on every corner.
     pub const fn all(radius: f32) -> Self {
         Self {

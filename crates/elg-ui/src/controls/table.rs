@@ -567,11 +567,11 @@ impl ButtonStyle for HeaderButtonStyle {
         button
             .label()
             .padding_insets(EdgeInsets::symmetric(10.0, 6.0))
-            .frame_flexible(FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                max_height: Some(f32::INFINITY),
-                ..FlexibleFrameOptions::default()
-            })
+            .frame_flexible(
+                FlexibleFrameOptions::default()
+                    .max_width(f32::INFINITY)
+                    .max_height(f32::INFINITY),
+            )
             .background(bg)
             .pointer_style(PointerStyle::Pointer)
     }
@@ -794,11 +794,11 @@ impl<T: Clone + PartialEq + 'static> ViewNode for TableNode<T> {
             } else {
                 label_row
                     .padding_insets(EdgeInsets::symmetric(10.0, 6.0))
-                    .frame_flexible(FlexibleFrameOptions {
-                        max_width: Some(f32::INFINITY),
-                        max_height: Some(f32::INFINITY),
-                        ..FlexibleFrameOptions::default()
-                    })
+                    .frame_flexible(
+                        FlexibleFrameOptions::default()
+                            .max_width(f32::INFINITY)
+                            .max_height(f32::INFINITY),
+                    )
             };
 
             let cell = if col.resizable && col_idx + 1 < self.columns.len() {
@@ -892,12 +892,12 @@ impl<T: Clone + PartialEq + 'static> ViewNode for TableNode<T> {
 
         let body = ScrollView::new(rows_slot.view())
             .into_view()
-            .frame_flexible(FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                max_height: Some(f32::INFINITY),
-                alignment: Alignment::TOP_LEADING,
-                ..FlexibleFrameOptions::default()
-            });
+            .frame_flexible(
+                FlexibleFrameOptions::default()
+                    .max_width(f32::INFINITY)
+                    .max_height(f32::INFINITY)
+                    .alignment(Alignment::TOP_LEADING),
+            );
 
         let id = style
             .0
@@ -995,14 +995,12 @@ pub struct DefaultTableStyle;
 impl TableStyle for DefaultTableStyle {
     fn make_body(&self, table: TableConfiguration) -> View {
         let shape = Shape::rounded_rectangle(8.0);
-        let divider = Rectangle
-            .fill(ThemeColor::Outline)
-            .frame_flexible(FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                min_height: Some(1.0),
-                max_height: Some(1.0),
-                ..FlexibleFrameOptions::default()
-            });
+        let divider = Rectangle.fill(ThemeColor::Outline).frame_flexible(
+            FlexibleFrameOptions::default()
+                .max_width(f32::INFINITY)
+                .min_height(1.0)
+                .max_height(1.0),
+        );
 
         VStack::new()
             .alignment(HorizontalAlignment::Leading)

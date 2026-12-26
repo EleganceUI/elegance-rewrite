@@ -242,6 +242,22 @@ pub trait ElementKind: Any {
         Vec::new()
     }
 
+    /// The children of this element that are currently active for focus and accessibility.
+    /// Defaults to all children except those in [`exiting_children`](Self::exiting_children).
+    fn active_children(&self, children: &[ElementId]) -> Vec<ElementId> {
+        let exiting = self.exiting_children();
+
+        if exiting.is_empty() {
+            children.to_vec()
+        } else {
+            children
+                .iter()
+                .copied()
+                .filter(|child| !exiting.contains(child))
+                .collect()
+        }
+    }
+
     /// For a transition: whether it was removed and has finished leaving. None for any other element.
     fn exit_finished(&self) -> Option<bool> {
         None
@@ -366,6 +382,8 @@ struct Taken {
     syncs: Vec<Rc<dyn Fn()>>,
     after_paint: Vec<Rc<dyn Fn()>>,
     size_observers: Vec<Rc<crate::layout::size_observer::SizeObserver>>,
+    coordinate_spaces: Vec<Rc<crate::layout::geometry::CoordinateSpaceEntry>>,
+    geometry_observers: Vec<Rc<crate::layout::geometry::GeometryObserver>>,
 }
 
 /// The arena. Use it through a [`TreeRef`].
@@ -389,6 +407,14 @@ pub struct Tree {
     /// The elements whose size is told to observers, once placed.
     pub(crate) size_observers:
         std::collections::HashMap<ElementId, Vec<Rc<crate::layout::size_observer::SizeObserver>>>,
+    /// Named coordinate spaces attached to elements.
+    pub(crate) coordinate_spaces: std::collections::HashMap<
+        ElementId,
+        Vec<Rc<crate::layout::geometry::CoordinateSpaceEntry>>,
+    >,
+    /// The elements whose logical geometry is told to observers, once placed.
+    pub(crate) geometry_observers:
+        std::collections::HashMap<ElementId, Vec<Rc<crate::layout::geometry::GeometryObserver>>>,
     /// The elements that asked, in the layout that is going on or was, to be synced.
     pub(crate) pending_syncs: Vec<ElementId>,
     /// Monotonic counter bumped whenever elements are added, removed, or reordered.
@@ -523,13 +549,7 @@ impl Tree {
         let children = if kind.is_hidden() {
             Vec::new()
         } else {
-            let exiting = kind.exiting_children();
-            content
-                .children
-                .iter()
-                .copied()
-                .filter(|child| !exiting.contains(child))
-                .collect()
+            kind.active_children(&content.children)
         };
 
         Some(crate::accessibility::RawAccess {
@@ -613,6 +633,14 @@ impl Tree {
 
                 if let Some(observers) = self.size_observers.remove(&id) {
                     taken.size_observers.extend(observers);
+                }
+
+                if let Some(spaces) = self.coordinate_spaces.remove(&id) {
+                    taken.coordinate_spaces.extend(spaces);
+                }
+
+                if let Some(observers) = self.geometry_observers.remove(&id) {
+                    taken.geometry_observers.extend(observers);
                 }
 
                 taken.scopes.extend(content.owned);
@@ -909,18 +937,7 @@ impl TreeRef {
             return Vec::new();
         }
 
-        let exiting = kind.exiting_children();
-
-        if exiting.is_empty() {
-            content.children.clone()
-        } else {
-            content
-                .children
-                .iter()
-                .copied()
-                .filter(|child| !exiting.contains(child))
-                .collect()
-        }
+        kind.active_children(&content.children)
     }
 
     /// How many elements the tree has.
@@ -1098,9 +1115,20 @@ impl TreeRef {
             self.size_that_fits(root, proposal);
             self.place(root, position, proposal);
 
-            if !self.run_syncs() {
-                break;
+            if self.run_syncs() {
+                elg_reactive::flush_effects();
+                continue;
             }
+
+            if self.notify_geometry_changed() {
+                elg_reactive::flush_effects();
+
+                if self.needs_arrange(root) {
+                    continue;
+                }
+            }
+
+            break;
         }
     }
 
@@ -1574,6 +1602,7 @@ impl TreeRef {
         }
 
         self.notify_render_size(scale);
+        self.notify_geometry();
 
         list
     }
@@ -1651,6 +1680,8 @@ impl TreeRef {
             syncs,
             after_paint,
             size_observers,
+            coordinate_spaces,
+            geometry_observers,
         } = taken;
 
         for scope in scopes {
@@ -1660,6 +1691,8 @@ impl TreeRef {
         drop(syncs);
         drop(after_paint);
         drop(size_observers);
+        drop(coordinate_spaces);
+        drop(geometry_observers);
         drop(held);
         drop(kinds);
     }

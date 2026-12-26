@@ -15,8 +15,12 @@ fn the_helpers_of_the_modifiers_say_the_type_of_each_parameter() {
 
     target_is::<Edges>(view.__elg_dot_padding_edges_0());
     target_is::<Prop<f32>>(view.__elg_dot_padding_edges_1());
-    target_is::<f32>(view.__elg_dot_frame_0());
-    target_is::<f32>(view.__elg_dot_frame_1());
+    target_is::<Prop<f32>>(view.__elg_dot_frame_0());
+    target_is::<Prop<f32>>(view.__elg_dot_frame_1());
+    target_is::<Prop<CornerRadii>>(view.__elg_dot_corner_radius_0());
+    target_is::<Prop<CornerRadii>>(view.__elg_dot_corner_radii_0());
+    target_is::<CoordinateSpace>(view.__elg_dot_on_geometry_change_0());
+    target_is::<LayoutAxes>(view.__elg_dot_container_relative_frame_0());
     target_is::<Prop<ShapeStyle>>(view.__elg_dot_background_0());
     target_is::<Prop<Weight>>(view.__elg_dot_font_weight_0());
     target_is::<Prop<Font>>(view.__elg_dot_font_0());
@@ -78,7 +82,8 @@ fn the_helpers_of_builders_say_the_alignment_of_their_own_axis() {
         <LazyHStack as eleganceui::__private::ElgNew<()>>::elg_new(()).__elg_dot_alignment_0(),
     );
     target_is::<Alignment>(FrameOptions::default().__elg_dot_alignment_0());
-    target_is::<f32>(FrameOptions::default().__elg_dot_max_width_0());
+    target_is::<Prop<f32>>(FrameOptions::default().__elg_dot_max_width_0());
+    target_is::<LayoutAxes>(ViewThatFits::new().__elg_dot_axes_0());
 }
 
 #[test]

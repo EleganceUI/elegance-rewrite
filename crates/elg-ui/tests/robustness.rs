@@ -29,10 +29,7 @@ fn fixed(width: f32, height: f32) -> View {
 }
 
 fn at_least(width: f32) -> View {
-    Rectangle.frame_flexible(FlexibleFrameOptions {
-        min_width: Some(width),
-        ..FlexibleFrameOptions::default()
-    })
+    Rectangle.frame_flexible(FlexibleFrameOptions::default().min_width(width))
 }
 
 fn usage_error(payload: &Box<dyn std::any::Any + Send>) -> &Error {

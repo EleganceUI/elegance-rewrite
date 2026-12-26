@@ -47,10 +47,7 @@ fn fixed(width: f32, height: f32) -> View {
 }
 
 fn at_least(width: f32) -> View {
-    Rectangle.frame_flexible(FlexibleFrameOptions {
-        min_width: Some(width),
-        ..FlexibleFrameOptions::default()
-    })
+    Rectangle.frame_flexible(FlexibleFrameOptions::default().min_width(width))
 }
 
 #[test]
@@ -241,10 +238,7 @@ fn a_spacer_outside_a_stack_expands_both_ways_and_has_the_length_it_is_given() {
 fn the_least_flexible_children_are_sized_first() {
     // The first can take at most 30, and the second anything: in 100 the first takes 30 and the
     // second the remaining 70, where equal shares would have given 50 and 50.
-    let limited = Rectangle.frame_flexible(FlexibleFrameOptions {
-        max_width: Some(30.0),
-        ..FlexibleFrameOptions::default()
-    });
+    let limited = Rectangle.frame_flexible(FlexibleFrameOptions::default().max_width(30.0));
 
     for limited_first in [true, false] {
         let (first, second) = if limited_first {

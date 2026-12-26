@@ -1077,7 +1077,7 @@ impl ElementKind for ScrollElement {
         });
         let size = layout.size_that_fits(content, inner);
 
-        let (resized, before_target) = {
+        let (resized, before_target, watched_on_resize) = {
             let mut state = self.state.borrow_mut();
             let resized =
                 state.viewport.width != bounds.width || state.viewport.height != bounds.height;
@@ -1086,7 +1086,30 @@ impl ElementKind for ScrollElement {
             state.viewport = bounds;
             state.content_size = size;
 
-            (resized, before_target)
+            let watched = if resized {
+                state.lists.clone()
+            } else {
+                Vec::new()
+            };
+
+            (resized, before_target, watched)
+        };
+
+        // Re-measure content when the viewport resized and viewport-dependent children (such as
+        // lazy lists or container-relative frames) are watching, so `content_size` and scroll
+        // bounds reflect the new viewport on the same pass.
+        let size = if !watched_on_resize.is_empty() {
+            for watched in &watched_on_resize {
+                layout.invalidate_layout(*watched);
+            }
+
+            let updated = layout.size_that_fits(content, inner);
+
+            self.state.borrow_mut().content_size = updated;
+
+            updated
+        } else {
+            size
         };
 
         {

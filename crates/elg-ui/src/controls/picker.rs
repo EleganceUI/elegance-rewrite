@@ -221,10 +221,7 @@ impl ButtonStyle for SegmentStyle {
             .font(font)
             .foreground_style(color)
             .padding_insets(padding)
-            .frame_flexible(FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                ..FlexibleFrameOptions::default()
-            })
+            .frame_flexible(FlexibleFrameOptions::default().max_width(f32::INFINITY))
             .background_in(
                 fill,
                 Shape::rounded_rectangle(length_here("classic.radius.picker.segment")),

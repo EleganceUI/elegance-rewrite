@@ -83,10 +83,7 @@ pub trait MenuBarStyle: 'static {
             .child(bar.titles())
             .child(Spacer::new())
             .into_view()
-            .frame_flexible(FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                ..Default::default()
-            })
+            .frame_flexible(FlexibleFrameOptions::default().max_width(f32::INFINITY))
             .background(ThemeColor::Surface)
     }
 

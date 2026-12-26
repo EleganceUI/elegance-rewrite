@@ -3,31 +3,9 @@
 
 use crate::dsl::ElgNew;
 use elg_geometry::FillRule;
-use elg_geometry::{CornerRadii, Path, Rect};
+use elg_geometry::{Path, Rect};
+pub use elg_ui::IntoRadii;
 use elg_ui::{PathShapeOptions, Shape};
-
-/// What is a rounding of the corners of a rectangle: one radius for all of them, or the radius of each.
-pub trait IntoRadii {
-    fn into_radii(self) -> CornerRadii;
-}
-
-impl IntoRadii for CornerRadii {
-    fn into_radii(self) -> CornerRadii {
-        self
-    }
-}
-
-macro_rules! radii_of_numbers {
-    ($($t:ty),*) => {$(
-        impl IntoRadii for $t {
-            fn into_radii(self) -> CornerRadii {
-                CornerRadii::all(self as f32)
-            }
-        }
-    )*};
-}
-
-radii_of_numbers!(f32, f64, i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 /// `RoundedRectangle(8)` of the DSL: a rectangle with rounded corners, with one radius or one for each
 /// corner, which is a [`Shape`].

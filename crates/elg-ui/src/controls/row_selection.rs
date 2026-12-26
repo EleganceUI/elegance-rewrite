@@ -726,16 +726,12 @@ impl RowStyle for HighlightRowStyle {
             }
         });
         let across = match axis {
-            Axis::Vertical => FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                alignment: Alignment::LEADING,
-                ..FlexibleFrameOptions::default()
-            },
-            Axis::Horizontal => FlexibleFrameOptions {
-                max_height: Some(f32::INFINITY),
-                alignment: Alignment::TOP_LEADING,
-                ..FlexibleFrameOptions::default()
-            },
+            Axis::Vertical => FlexibleFrameOptions::default()
+                .max_width(f32::INFINITY)
+                .alignment(Alignment::LEADING),
+            Axis::Horizontal => FlexibleFrameOptions::default()
+                .max_height(f32::INFINITY)
+                .alignment(Alignment::TOP_LEADING),
         };
 
         row.content()

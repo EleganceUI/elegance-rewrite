@@ -602,14 +602,12 @@ impl ButtonStyle for UnderlineTabButtonStyle {
             .padding_insets(EdgeInsets::symmetric(12.0, 8.0));
 
         let body = if self.placement.is_horizontal() {
-            let bar = Rectangle
-                .fill(indicator)
-                .frame_flexible(FlexibleFrameOptions {
-                    max_width: Some(f32::INFINITY),
-                    min_height: Some(2.0),
-                    max_height: Some(2.0),
-                    ..FlexibleFrameOptions::default()
-                });
+            let bar = Rectangle.fill(indicator).frame_flexible(
+                FlexibleFrameOptions::default()
+                    .max_width(f32::INFINITY)
+                    .min_height(2.0)
+                    .max_height(2.0),
+            );
             let align = match self.placement {
                 TabPlacement::Top => elg_geometry::Alignment::BOTTOM,
                 TabPlacement::Bottom => elg_geometry::Alignment::TOP,
@@ -618,14 +616,12 @@ impl ButtonStyle for UnderlineTabButtonStyle {
 
             label.overlay_aligned(bar, align)
         } else {
-            let bar = Rectangle
-                .fill(indicator)
-                .frame_flexible(FlexibleFrameOptions {
-                    min_width: Some(2.0),
-                    max_width: Some(2.0),
-                    max_height: Some(f32::INFINITY),
-                    ..FlexibleFrameOptions::default()
-                });
+            let bar = Rectangle.fill(indicator).frame_flexible(
+                FlexibleFrameOptions::default()
+                    .min_width(2.0)
+                    .max_width(2.0)
+                    .max_height(f32::INFINITY),
+            );
             let align = match self.placement {
                 TabPlacement::Leading => elg_geometry::Alignment::TRAILING,
                 TabPlacement::Trailing => elg_geometry::Alignment::LEADING,
@@ -633,11 +629,11 @@ impl ButtonStyle for UnderlineTabButtonStyle {
             };
 
             label
-                .frame_flexible(FlexibleFrameOptions {
-                    max_width: Some(f32::INFINITY),
-                    alignment: elg_geometry::Alignment::LEADING,
-                    ..FlexibleFrameOptions::default()
-                })
+                .frame_flexible(
+                    FlexibleFrameOptions::default()
+                        .max_width(f32::INFINITY)
+                        .alignment(elg_geometry::Alignment::LEADING),
+                )
                 .overlay_aligned(bar, align)
         };
 
@@ -777,33 +773,29 @@ impl TabViewStyle for UnderlineTabViewStyle {
         });
 
         let divider = if horizontal {
-            Rectangle
-                .fill(ThemeColor::Outline)
-                .frame_flexible(FlexibleFrameOptions {
-                    max_width: Some(f32::INFINITY),
-                    min_height: Some(1.0),
-                    max_height: Some(1.0),
-                    ..FlexibleFrameOptions::default()
-                })
+            Rectangle.fill(ThemeColor::Outline).frame_flexible(
+                FlexibleFrameOptions::default()
+                    .max_width(f32::INFINITY)
+                    .min_height(1.0)
+                    .max_height(1.0),
+            )
         } else {
-            Rectangle
-                .fill(ThemeColor::Outline)
-                .frame_flexible(FlexibleFrameOptions {
-                    min_width: Some(1.0),
-                    max_width: Some(1.0),
-                    max_height: Some(f32::INFINITY),
-                    ..FlexibleFrameOptions::default()
-                })
+            Rectangle.fill(ThemeColor::Outline).frame_flexible(
+                FlexibleFrameOptions::default()
+                    .min_width(1.0)
+                    .max_width(1.0)
+                    .max_height(f32::INFINITY),
+            )
         };
 
         let content = tabs
             .content()
-            .frame_flexible(FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                max_height: Some(f32::INFINITY),
-                alignment: elg_geometry::Alignment::TOP_LEADING,
-                ..FlexibleFrameOptions::default()
-            })
+            .frame_flexible(
+                FlexibleFrameOptions::default()
+                    .max_width(f32::INFINITY)
+                    .max_height(f32::INFINITY)
+                    .alignment(elg_geometry::Alignment::TOP_LEADING),
+            )
             .clipped();
 
         match placement {

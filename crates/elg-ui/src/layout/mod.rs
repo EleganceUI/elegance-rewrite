@@ -1,6 +1,8 @@
 //! Sizing and placing elements.
 
 pub(crate) mod container;
+pub(crate) mod fits;
+pub(crate) mod geometry;
 pub(crate) mod layout_value;
 pub(crate) mod modifiers;
 pub(crate) mod size_observer;

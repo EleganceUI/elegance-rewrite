@@ -33,6 +33,8 @@ impl EnvironmentKey for FewerEffectsKey {
 #[derive(Default)]
 pub struct Effects {
     pub clip_shape: Option<Shape>,
+    /// Clips to a rounded rectangle whose corner radii can be uniform, per-corner, or reactive.
+    pub corner_radii: Option<Prop<CornerRadii>>,
     pub content_shape: Option<Shape>,
     /// False: the view and everything in it ignore the pointer.
     pub ignores_hits: bool,
@@ -545,7 +547,8 @@ impl Effects {
     /// Whether `self` and `other` bind the exact same set of animated/reactive properties so
     /// an existing `EffectElement` can be updated in place.
     fn same_binding_shape(&self, other: &Effects) -> bool {
-        self.blur.is_some() == other.blur.is_some()
+        self.corner_radii.is_some() == other.corner_radii.is_some()
+            && self.blur.is_some() == other.blur.is_some()
             && self.color_filter.as_ref().map(ColorFilter::kind)
                 == other.color_filter.as_ref().map(ColorFilter::kind)
             && self.rotation.is_some() == other.rotation.is_some()
@@ -598,6 +601,27 @@ impl ViewNode for Effected {
             skew_y: Animated::new(0.0),
             transform: Animated::new(Transform2D::IDENTITY),
         });
+
+        if let Some(radii) = &effects.corner_radii {
+            context.bind_as(
+                id,
+                "corner_radii",
+                radii.clone(),
+                |effect: &mut EffectElement, radii| {
+                    let shape = ShapeKind::RoundedRectangle(sanitize_radii(radii));
+
+                    if effect.clip_shape.as_ref() == Some(&shape) {
+                        return Change::None;
+                    }
+
+                    effect.clip_shape = Some(shape);
+                    effect.clip_area = AreaCache::default();
+                    effect.clip_mask = MaskCache::default();
+
+                    Change::Paint
+                },
+            );
+        }
 
         if let Some((radius, _)) = &effects.blur {
             context.bind_animated_as(
@@ -796,7 +820,7 @@ impl ViewNode for Effected {
             .update_kind::<EffectElement>(id, |element| {
                 let mut paint = false;
 
-                if element.clip_shape != clip_shape {
+                if effects.corner_radii.is_none() && element.clip_shape != clip_shape {
                     element.clip_shape = clip_shape;
                     element.clip_area = AreaCache::default();
                     element.clip_mask = MaskCache::default();
@@ -842,6 +866,9 @@ impl ViewNode for Effected {
 
         let mut ok = true;
 
+        if let Some(radii) = &effects.corner_radii {
+            ok &= context.rebind::<EffectElement, CornerRadii>(id, "corner_radii", radii.clone());
+        }
         if let Some((radius, _)) = &effects.blur {
             ok &= context.rebind::<EffectElement, f32>(id, "blur", radius.clone());
         }
@@ -885,6 +912,17 @@ impl ViewNode for Effected {
 /// `value` when it is a number, and `fallback` for what is not.
 fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
+}
+
+fn sanitize_radii(radii: CornerRadii) -> CornerRadii {
+    let clean = |r: f32| if r.is_finite() { r.max(0.0) } else { 0.0 };
+
+    CornerRadii {
+        top_left: clean(radii.top_left),
+        top_right: clean(radii.top_right),
+        bottom_right: clean(radii.bottom_right),
+        bottom_left: clean(radii.bottom_left),
+    }
 }
 
 /// Moves an animated value to `value`, with `animation` if there is one, and says what that asks
@@ -991,6 +1029,120 @@ impl ShadowOptions {
     }
 }
 
+/// Per-corner radii built by naming the corners or edges to round:
+/// `.corner_radii(top_left: 12, top_right: 12)` or `.corner_radii(top: 12)`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CornerRadiiOptions {
+    pub top_left: Option<Prop<f32>>,
+    pub top_right: Option<Prop<f32>>,
+    pub bottom_right: Option<Prop<f32>>,
+    pub bottom_left: Option<Prop<f32>>,
+}
+
+#[crate::dot_helpers]
+impl CornerRadiiOptions {
+    pub fn top_left(mut self, radius: impl IntoProp<f32>) -> Self {
+        self.top_left = Some(radius.into_prop());
+
+        self
+    }
+
+    pub fn top_right(mut self, radius: impl IntoProp<f32>) -> Self {
+        self.top_right = Some(radius.into_prop());
+
+        self
+    }
+
+    pub fn bottom_right(mut self, radius: impl IntoProp<f32>) -> Self {
+        self.bottom_right = Some(radius.into_prop());
+
+        self
+    }
+
+    pub fn bottom_left(mut self, radius: impl IntoProp<f32>) -> Self {
+        self.bottom_left = Some(radius.into_prop());
+
+        self
+    }
+
+    /// Top-left and top-right corners.
+    pub fn top(mut self, radius: impl IntoProp<f32>) -> Self {
+        let radius = radius.into_prop();
+
+        self.top_left = Some(radius.clone());
+        self.top_right = Some(radius);
+
+        self
+    }
+
+    /// Bottom-left and bottom-right corners.
+    pub fn bottom(mut self, radius: impl IntoProp<f32>) -> Self {
+        let radius = radius.into_prop();
+
+        self.bottom_left = Some(radius.clone());
+        self.bottom_right = Some(radius);
+
+        self
+    }
+
+    /// Top-left and bottom-left corners.
+    pub fn leading(mut self, radius: impl IntoProp<f32>) -> Self {
+        let radius = radius.into_prop();
+
+        self.top_left = Some(radius.clone());
+        self.bottom_left = Some(radius);
+
+        self
+    }
+
+    /// Top-right and bottom-right corners.
+    pub fn trailing(mut self, radius: impl IntoProp<f32>) -> Self {
+        let radius = radius.into_prop();
+
+        self.top_right = Some(radius.clone());
+        self.bottom_right = Some(radius);
+
+        self
+    }
+
+    /// Every corner.
+    pub fn all(mut self, radius: impl IntoProp<f32>) -> Self {
+        let radius = radius.into_prop();
+
+        self.top_left = Some(radius.clone());
+        self.top_right = Some(radius.clone());
+        self.bottom_right = Some(radius.clone());
+        self.bottom_left = Some(radius);
+
+        self
+    }
+
+    fn into_prop(self) -> Prop<CornerRadii> {
+        let tl = self.top_left.unwrap_or(Prop::Value(0.0));
+        let tr = self.top_right.unwrap_or(Prop::Value(0.0));
+        let br = self.bottom_right.unwrap_or(Prop::Value(0.0));
+        let bl = self.bottom_left.unwrap_or(Prop::Value(0.0));
+
+        if let (Some(&tl), Some(&tr), Some(&br), Some(&bl)) = (
+            tl.static_value(),
+            tr.static_value(),
+            br.static_value(),
+            bl.static_value(),
+        ) {
+            return Prop::Value(CornerRadii::new(tl, tr, br, bl));
+        }
+
+        Prop::from_environment(move |environment| {
+            CornerRadii::new(
+                tl.get(environment),
+                tr.get(environment),
+                br.get(environment),
+                bl.get(environment),
+            )
+        })
+    }
+}
+
 /// The modifiers that change how a view is hit and moved.
 #[crate::dot_helpers]
 pub trait EffectsExt: IntoView + Sized {
@@ -1010,10 +1162,30 @@ pub trait EffectsExt: IntoView + Sized {
         self.clip_shape(crate::graphics::shapes::Rectangle)
     }
 
-    /// Clips to a rounded rectangle.
-    fn corner_radius(self, radius: impl Number) -> View {
-        let radius = radius.to_f32();
-        self.clip_shape(Shape::rounded_rectangle(radius))
+    /// Clips to a rounded rectangle with a uniform radius, per-corner [`CornerRadii`], or a
+    /// reactive prop producing either.
+    fn corner_radius(self, radii: impl IntoProp<CornerRadii>) -> View {
+        effected(
+            self,
+            Effects {
+                corner_radii: Some(radii.into_prop()),
+                ..Effects::default()
+            },
+        )
+    }
+
+    /// Clips to a rounded rectangle with per-corner radii (or a uniform radius / reactive prop).
+    fn corner_radii(self, radii: impl IntoProp<CornerRadii>) -> View {
+        self.corner_radius(radii)
+    }
+
+    /// Clips to a rounded rectangle with the corners that `options` round:
+    /// `.corner_radii(top_left: 12, top_right: 12)`.
+    fn corner_radii_with(
+        self,
+        options: impl FnOnce(CornerRadiiOptions) -> CornerRadiiOptions,
+    ) -> View {
+        self.corner_radius(options(CornerRadiiOptions::default()).into_prop())
     }
 
     /// Takes hits where `shape`, which fills the view's bounds, is instead of where the content

@@ -9,7 +9,7 @@ use crate::events::{EventResult, PointerEvent, PointerKind, contains};
 use crate::graphics::decoration::DecorationExt;
 use crate::graphics::effects::EffectsExt;
 use crate::graphics::shapes::Shape;
-use crate::layout::modifiers::{FrameOptions, ViewExt};
+use crate::layout::modifiers::ViewExt;
 use crate::stacks::ZStack;
 use crate::styles::theme::{ThemeColor, TintKey};
 use crate::view::{IntoView, View};
@@ -330,10 +330,7 @@ pub(crate) fn knob_track(track_color: Option<Prop<Color>>, thickness: f32) -> Vi
             move |environment: &EnvironmentValues| ShapeStyle::Color(color.get(environment)),
         ))
         .into_view()
-        .frame_with(move |_| FrameOptions {
-            height: Some(thickness),
-            ..FrameOptions::default()
-        })
+        .frame_with(move |o| o.height(thickness))
 }
 
 /// Classic tinted capsule fill view shared by both knob slider styles.
@@ -360,10 +357,7 @@ pub(crate) fn knob_fill(
             },
         ))
         .into_view()
-        .frame_with(move |_| FrameOptions {
-            height: Some(thickness),
-            ..FrameOptions::default()
-        })
+        .frame_with(move |o| o.height(thickness))
 }
 
 /// Classic round slider knob layered with a shadow when enabled and without one when disabled.

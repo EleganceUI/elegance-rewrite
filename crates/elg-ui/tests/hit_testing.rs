@@ -4,8 +4,8 @@
 use elg_geometry::{Alignment, CornerRadii, FillRule, Path, Point, ProposedSize, StrokeStyle};
 use elg_paint::Color;
 use elg_ui::{
-    Circle, DecorationExt, EffectsExt, ElementId, EnvironmentValues, FrameOptions, IntoShape,
-    IntoView, Mount, Rectangle, Shape, ShapeExt, TreeRef, View, ViewExt, ZStack,
+    Circle, DecorationExt, EffectsExt, ElementId, EnvironmentValues, IntoShape, IntoView, Mount,
+    Rectangle, Shape, ShapeExt, TreeRef, View, ViewExt, ZStack,
 };
 
 fn white() -> Color {
@@ -234,12 +234,7 @@ fn a_clip_shape_stops_the_pointer_outside_it_and_a_view_that_ignores_the_pointer
         let view = Rectangle
             .fill(white())
             .frame(100.0, 100.0)
-            .frame_with(|_| FrameOptions {
-                width: Some(50.0),
-                height: Some(50.0),
-                alignment: Alignment::TOP_LEADING,
-                ..FrameOptions::default()
-            });
+            .frame_with(|o| o.width(50.0).height(50.0).alignment(Alignment::TOP_LEADING));
 
         if clipped { view.clipped() } else { view }
     };

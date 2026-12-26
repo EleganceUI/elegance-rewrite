@@ -169,12 +169,12 @@ impl NavigationStackStyle for BarNavigationStackStyle {
             )
             .into_view()
             .padding_insets(EdgeInsets::symmetric(12.0, 0.0))
-            .frame_flexible(FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                min_height: Some(options.height),
-                max_height: Some(options.height),
-                ..FlexibleFrameOptions::default()
-            })
+            .frame_flexible(
+                FlexibleFrameOptions::default()
+                    .max_width(f32::INFINITY)
+                    .min_height(options.height)
+                    .max_height(options.height),
+            )
             .background(Prop::from_environment({
                 let background = options.background.clone();
 

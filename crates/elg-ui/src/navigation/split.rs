@@ -1178,14 +1178,14 @@ impl Default for NavigationSplitViewOptions {
 }
 
 fn column(content: View, width: ColumnWidth) -> View {
-    content.frame_flexible(FlexibleFrameOptions {
-        min_width: Some(width.min),
-        ideal_width: Some(width.ideal),
-        max_width: Some(width.max),
-        max_height: Some(f32::INFINITY),
-        alignment: Alignment::TOP_LEADING,
-        ..FlexibleFrameOptions::default()
-    })
+    content.frame_flexible(
+        FlexibleFrameOptions::default()
+            .min_width(width.min)
+            .ideal_width(width.ideal)
+            .max_width(width.max)
+            .max_height(f32::INFINITY)
+            .alignment(Alignment::TOP_LEADING),
+    )
 }
 
 fn sidebar_column(sidebar: View, options: &NavigationSplitViewOptions) -> View {
@@ -1205,15 +1205,16 @@ fn sidebar_column(sidebar: View, options: &NavigationSplitViewOptions) -> View {
 
 /// The rest of the width, from its ideal if it has one: it takes size changes first.
 fn detail_column(detail: View, width: ColumnWidth) -> View {
-    detail
-        .frame_flexible(FlexibleFrameOptions {
-            min_width: Some(width.min),
-            max_width: Some(width.max),
-            max_height: Some(f32::INFINITY),
-            ideal_width: (width.ideal > 0.0).then_some(width.ideal),
-            ..FlexibleFrameOptions::default()
-        })
-        .layout_priority(1.0)
+    let mut options = FlexibleFrameOptions::default()
+        .min_width(width.min)
+        .max_width(width.max)
+        .max_height(f32::INFINITY);
+
+    if width.ideal > 0.0 {
+        options = options.ideal_width(width.ideal);
+    }
+
+    detail.frame_flexible(options).layout_priority(1.0)
 }
 
 /// A sidebar and a detail side by side, or a sidebar, a content column and a detail, in resizable

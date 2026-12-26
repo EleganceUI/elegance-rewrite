@@ -23,13 +23,11 @@ fn rect_near(rect: Rect, x: f32, y: f32, width: f32, height: f32) -> bool {
 
 /// A text that fills the room it is given.
 fn side(name: &str) -> View {
-    Text::new(name.to_owned())
-        .into_view()
-        .frame_flexible(FlexibleFrameOptions {
-            max_width: Some(f32::INFINITY),
-            max_height: Some(f32::INFINITY),
-            ..FlexibleFrameOptions::default()
-        })
+    Text::new(name.to_owned()).into_view().frame_flexible(
+        FlexibleFrameOptions::default()
+            .max_width(f32::INFINITY)
+            .max_height(f32::INFINITY),
+    )
 }
 
 fn clips(window: &Window) -> Vec<Clip> {
@@ -190,15 +188,14 @@ fn dragging_a_divider_moves_it_and_only_the_two_panes_next_to_it_change() {
 fn a_divider_cannot_be_dragged_past_what_the_panes_can_be() {
     let mut window = Window::sized(
         HSplitView::new()
-            .pane(square().frame_flexible(FlexibleFrameOptions {
-                min_width: Some(20.0),
-                max_width: Some(60.0),
-                ..FlexibleFrameOptions::default()
-            }))
-            .pane(square().frame_flexible(FlexibleFrameOptions {
-                min_width: Some(20.0),
-                ..FlexibleFrameOptions::default()
-            }))
+            .pane(
+                square().frame_flexible(
+                    FlexibleFrameOptions::default()
+                        .min_width(20.0)
+                        .max_width(60.0),
+                ),
+            )
+            .pane(square().frame_flexible(FlexibleFrameOptions::default().min_width(20.0)))
             .into_view()
             .frame(200.0, 50.0),
         200.0,
@@ -542,11 +539,11 @@ fn dragging_a_divider_writes_the_sizes_of_the_panes_next_to_it_as_they_can_be() 
     let sizes = [100.0, 100.0, 100.0].map(|size| State::new(Some(size)));
     let pane = |index: usize| {
         side("Pane")
-            .frame_flexible(FlexibleFrameOptions {
-                min_width: Some(60.0),
-                max_width: Some(f32::INFINITY),
-                ..FlexibleFrameOptions::default()
-            })
+            .frame_flexible(
+                FlexibleFrameOptions::default()
+                    .min_width(60.0)
+                    .max_width(f32::INFINITY),
+            )
             .pane_size(sizes[index])
     };
     let mut window = Window::sized(

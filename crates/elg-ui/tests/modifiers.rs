@@ -4,8 +4,8 @@
 use elg_core::AppCode;
 use elg_geometry::{Alignment, Point, ProposedSize, Rect, Size};
 use elg_ui::{
-    ElementId, EnvironmentValues, FrameOptions, IntoView, Layout, LayoutChild, LayoutModifier,
-    Mount, Rectangle, TreeRef, View, ViewExt,
+    ElementId, EnvironmentValues, IntoView, Layout, LayoutChild, LayoutModifier, Mount, Rectangle,
+    TreeRef, View, ViewExt,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -79,12 +79,7 @@ fn a_frame_gives_its_dimensions_whatever_it_is_offered_and_the_content_the_rest(
     );
 
     // A dimension it does not set follows the content, which takes the offer there.
-    let width_only = Rectangle.frame_with(|_| FrameOptions {
-        width: Some(50.0),
-        height: None,
-        alignment: Alignment::CENTER,
-        ..FrameOptions::default()
-    });
+    let width_only = Rectangle.frame_with(|o| o.width(50.0).alignment(Alignment::CENTER));
 
     assert_eq!(
         size_of(&width_only, proposal(80.0, 70.0)),
@@ -104,12 +99,9 @@ fn a_frame_aligns_its_content() {
         (Alignment::BOTTOM_TRAILING, Point::new(80.0, 60.0)),
     ] {
         let tree = TreeRef::new();
-        let view = Rectangle.frame(20.0, 20.0).frame_with(|_| FrameOptions {
-            width: Some(100.0),
-            height: Some(80.0),
-            alignment,
-            ..FrameOptions::default()
-        });
+        let view = Rectangle
+            .frame(20.0, 20.0)
+            .frame_with(|o| o.width(100.0).height(80.0).alignment(alignment));
         let mounted = mount(&tree, &view);
         let root = mounted.root();
 

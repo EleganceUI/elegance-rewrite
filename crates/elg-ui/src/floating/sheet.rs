@@ -161,11 +161,11 @@ pub(crate) fn modal_scrim_layout(
 ) -> View {
     let scrim = Rectangle
         .fill(scrim_color)
-        .frame_flexible(FlexibleFrameOptions {
-            max_width: Some(f32::INFINITY),
-            max_height: Some(f32::INFINITY),
-            ..FlexibleFrameOptions::default()
-        })
+        .frame_flexible(
+            FlexibleFrameOptions::default()
+                .max_width(f32::INFINITY)
+                .max_height(f32::INFINITY),
+        )
         .on_pointer(move |event| {
             if event.kind == PointerKind::Down && dismiss_on_scrim {
                 dismiss();
@@ -180,11 +180,11 @@ pub(crate) fn modal_scrim_layout(
         .child(scrim)
         .child(card.padding(24.0))
         .into_view()
-        .frame_flexible(FlexibleFrameOptions {
-            max_width: Some(f32::INFINITY),
-            max_height: Some(f32::INFINITY),
-            ..FlexibleFrameOptions::default()
-        });
+        .frame_flexible(
+            FlexibleFrameOptions::default()
+                .max_width(f32::INFINITY)
+                .max_height(f32::INFINITY),
+        );
 
     with_accessibility(
         overlay,

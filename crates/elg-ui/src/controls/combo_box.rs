@@ -489,12 +489,12 @@ impl ViewNode for ComboBoxNode {
                             .padding(4.0),
                     )
                     .into_view()
-                    .frame_flexible(FlexibleFrameOptions {
-                        min_width: Some(w),
-                        max_width: Some(w.max(280.0)),
-                        max_height: Some(max_height),
-                        ..FlexibleFrameOptions::default()
-                    })
+                    .frame_flexible(
+                        FlexibleFrameOptions::default()
+                            .min_width(w)
+                            .max_width(w.max(280.0))
+                            .max_height(max_height),
+                    )
                 },
                 |options| {
                     options
@@ -586,11 +586,11 @@ impl ButtonStyle for ComboOptionStyle {
             .font(Font::platform(13.0, Weight::Regular))
             .foreground_style(ThemeColor::Primary)
             .padding_insets(EdgeInsets::symmetric(8.0, 5.0))
-            .frame_flexible(FlexibleFrameOptions {
-                max_width: Some(f32::INFINITY),
-                alignment: Alignment::LEADING,
-                ..FlexibleFrameOptions::default()
-            })
+            .frame_flexible(
+                FlexibleFrameOptions::default()
+                    .max_width(f32::INFINITY)
+                    .alignment(Alignment::LEADING),
+            )
             .background_in(bg, Shape::rounded_rectangle(5.0))
             .pointer_style(PointerStyle::Pointer)
     }
