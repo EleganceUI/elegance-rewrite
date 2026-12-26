@@ -3,10 +3,14 @@
 mod common;
 
 use common::Window;
+use elg_animation::set_frame_time;
 use elg_core::ui_tasks::run_ui_tasks;
+use elg_geometry::Rect;
+use elg_paint::{Color, UnitPoint};
 use elg_ui::{
-    AsyncImageOptions, AsyncImagePhase, ImageCacheOptions, View, async_image, async_image_with,
-    clear_image_cache, set_image_cache,
+    AsyncImageOptions, AsyncImagePhase, ContentMode, FontExt, ImageCacheOptions,
+    ImageInterpolation, ImageRenderingMode, View, async_image, async_image_with, clear_image_cache,
+    set_image_cache,
 };
 use std::cell::RefCell;
 use std::io::{Cursor, Read, Write};
@@ -24,6 +28,30 @@ fn png(width: u32, height: u32) -> Vec<u8> {
         .expect("a PNG");
 
     bytes.into_inner()
+}
+
+fn animated_gif() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        encoder
+            .set_repeat(image::codecs::gif::Repeat::Infinite)
+            .unwrap();
+        let f0 = image::Frame::from_parts(
+            image::RgbaImage::from_pixel(16, 8, image::Rgba([255, 0, 0, 255])),
+            0,
+            0,
+            image::Delay::from_numer_denom_ms(100, 1),
+        );
+        let f1 = image::Frame::from_parts(
+            image::RgbaImage::from_pixel(16, 8, image::Rgba([0, 255, 0, 255])),
+            0,
+            0,
+            image::Delay::from_numer_denom_ms(100, 1),
+        );
+        encoder.encode_frames([f0, f1]).unwrap();
+    }
+    bytes
 }
 
 struct Server {
@@ -72,6 +100,7 @@ fn answer(mut stream: TcpStream) {
         .to_owned();
     let (status, body) = match path.as_str() {
         "/small.png" => ("200 OK", png(64, 32)),
+        "/anim.gif" => ("200 OK", animated_gif()),
         "/page.html" => ("200 OK", b"<html>not a picture</html>".to_vec()),
         _ => ("404 Not Found", b"no".to_vec()),
     };
@@ -299,4 +328,68 @@ fn what_is_fetched_is_kept_on_disk_unless_the_view_or_the_cache_says_not() {
     assert_eq!(files(), 0);
 
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn async_image_animates_fetched_gif_and_applies_options() {
+    let _turn = ui();
+    clear_image_cache();
+    set_frame_time(5.0);
+
+    let server = Server::start();
+    let mut window = Window::sized(
+        async_image(
+            server.url("/anim.gif"),
+            AsyncImageOptions {
+                content_mode: Some(ContentMode::Fill),
+                content_position: UnitPoint::LEADING,
+                interpolation: ImageInterpolation::Nearest,
+                rendering_mode: ImageRenderingMode::Template,
+                ..AsyncImageOptions::default()
+            },
+        )
+        .foreground_style(Color::rgb(0.1, 0.2, 0.3)),
+        100.0,
+        100.0,
+    );
+
+    let mut first = None;
+    for _ in 0..500 {
+        run_ui_tasks();
+        window.frame();
+        window.relayout();
+
+        let list = window.tree.paint(window.root, 1.0);
+        if let Some(elg_render::display::Command::Image(cmd)) = list
+            .commands
+            .iter()
+            .find(|c| matches!(c, elg_render::display::Command::Image(_)))
+        {
+            first = Some((cmd.clone(), list.wake_at));
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let (cmd0, wake0) = first.expect("animated GIF fetched and decoded");
+    assert_eq!(cmd0.interpolation, ImageInterpolation::Nearest);
+    assert_eq!(cmd0.tint, Some(Color::rgb(0.1, 0.2, 0.3)));
+    // 16x8 landscape filled into 100x100 with LEADING anchor shows left half UV (0, 0, 0.5, 1).
+    assert_eq!(cmd0.uv, Rect::new(0.0, 0.0, 0.5, 1.0));
+    assert_eq!(&cmd0.image.rgba[0..4], &[255, 0, 0, 255]);
+    assert!(wake0.is_some());
+
+    set_frame_time(5.1);
+    let list = window.tree.paint(window.root, 1.0);
+    let cmd1 = list
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            elg_render::display::Command::Image(img) => Some(img),
+            _ => None,
+        })
+        .expect("second frame drawn");
+    assert_eq!(&cmd1.image.rgba[0..4], &[0, 255, 0, 255]);
+
+    set_frame_time(0.0);
 }

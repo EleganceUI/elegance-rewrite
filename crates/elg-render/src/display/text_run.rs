@@ -192,6 +192,8 @@ fn picture_command(picture: &Arc<BitmapGlyph>, size: f32, text: Color, at: Point
         uv: Rect::new(0.0, 0.0, 1.0, 1.0),
         image,
         opacity: text.a,
+        interpolation: crate::display::ImageInterpolation::Linear,
+        tint: None,
     })
 }
 

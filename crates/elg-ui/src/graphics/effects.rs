@@ -28,6 +28,21 @@ impl EnvironmentKey for FewerEffectsKey {
     }
 }
 
+/// Whether the user or environment prefers reduced motion.
+///
+/// Animated images pause on their first frame while this is true. Defaults to `false`.
+pub struct ReducedMotionKey;
+
+impl EnvironmentKey for ReducedMotionKey {
+    type Value = bool;
+
+    const NAME: &'static str = "elg.reduced_motion";
+
+    fn default_value(_: &EnvironmentValues) -> bool {
+        false
+    }
+}
+
 /// What one effect modifier asks for. Each modifier is an element of its own, so chained ones
 /// apply one after the other.
 #[derive(Default)]

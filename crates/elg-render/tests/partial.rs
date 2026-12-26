@@ -332,6 +332,8 @@ fn masks_and_textures_unused_for_too_long_are_released() {
                 uv: Rect::new(0.0, 0.0, 1.0, 1.0),
                 image: picture,
                 opacity: 1.0,
+                interpolation: elg_render::display::ImageInterpolation::Linear,
+                tint: None,
             }));
         frames.render(&context, &scene);
     }

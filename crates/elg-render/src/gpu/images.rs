@@ -1,7 +1,7 @@
 //! Raster images on the GPU: uploaded with a full mip chain, premultiplied so filtering never lets
 //! a transparent texel tint its neighbours.
 
-use crate::display::Image;
+use crate::display::{Image, ImageInterpolation};
 use crate::gpu::{GpuContext, Limits, Stamp, TARGET_FORMAT, evict};
 use elg_paint::{linear_to_srgb, srgb_to_linear};
 use std::collections::HashMap;
@@ -9,9 +9,12 @@ use std::sync::{Arc, OnceLock};
 
 struct Cached {
     stamp: Stamp,
-    #[allow(dead_code)]
     texture: wgpu::Texture,
-    bind_group: wgpu::BindGroup,
+    view: wgpu::TextureView,
+    levels: u32,
+    mips_generated: bool,
+    linear_group: Option<wgpu::BindGroup>,
+    nearest_group: Option<wgpu::BindGroup>,
     bytes: u64,
 }
 
@@ -173,21 +176,80 @@ impl MipPipeline {
     }
 }
 
+fn make_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("image"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
+/// The bind group layout and samplers used to bind cached image textures.
+pub(crate) struct ImageBindings<'a> {
+    pub layout: &'a wgpu::BindGroupLayout,
+    pub linear: &'a wgpu::Sampler,
+    pub nearest: &'a wgpu::Sampler,
+}
+
 impl TextureCache {
-    /// The bind group (texture and sampler) for `image`, uploading it first and recording mip
-    /// generation into `encoder` if needed. `None` when the image is empty or too large.
+    /// The bind group (texture and sampler) for `image` with the requested `interpolation`,
+    /// uploading the texture first and recording mip generation into `encoder` when linear
+    /// filtering needs it. `None` when the image is empty or too large.
     pub(crate) fn bind_group_into(
         &mut self,
         context: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
         image: &Arc<Image>,
-        layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
+        interpolation: ImageInterpolation,
+        bindings: ImageBindings<'_>,
         mips: &MipPipeline,
     ) -> Option<wgpu::BindGroup> {
         if let Some(cached) = self.images.get_mut(&image.id()) {
             cached.stamp.touch(self.frame, self.now);
-            return Some(cached.bind_group.clone());
+            return Some(match interpolation {
+                ImageInterpolation::Linear => {
+                    if !cached.mips_generated {
+                        mips.generate_into(context, encoder, &cached.texture, cached.levels);
+                        cached.mips_generated = true;
+                    }
+                    cached
+                        .linear_group
+                        .get_or_insert_with(|| {
+                            make_bind_group(
+                                &context.device,
+                                bindings.layout,
+                                &cached.view,
+                                bindings.linear,
+                            )
+                        })
+                        .clone()
+                }
+                ImageInterpolation::Nearest => cached
+                    .nearest_group
+                    .get_or_insert_with(|| {
+                        make_bind_group(
+                            &context.device,
+                            bindings.layout,
+                            &cached.view,
+                            bindings.nearest,
+                        )
+                    })
+                    .clone(),
+            });
         }
         let (width, height) = (image.width, image.height);
         let limit = context.device.limits().max_texture_dimension_2d;
@@ -234,24 +296,23 @@ impl TextureCache {
                 depth_or_array_layers: 1,
             },
         );
-        mips.generate_into(context, encoder, &texture, levels);
+        let mips_generated = interpolation == ImageInterpolation::Linear;
+        if mips_generated {
+            mips.generate_into(context, encoder, &texture, levels);
+        }
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = context
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("image"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                ],
-            });
+        let (linear_group, nearest_group, bind_group) = match interpolation {
+            ImageInterpolation::Linear => {
+                let group =
+                    make_bind_group(&context.device, bindings.layout, &view, bindings.linear);
+                (Some(group.clone()), None, group)
+            }
+            ImageInterpolation::Nearest => {
+                let group =
+                    make_bind_group(&context.device, bindings.layout, &view, bindings.nearest);
+                (None, Some(group.clone()), group)
+            }
+        };
         let bytes = (0..levels)
             .map(|l| u64::from((width >> l).max(1)) * u64::from((height >> l).max(1)) * 4)
             .sum();
@@ -261,7 +322,11 @@ impl TextureCache {
             Cached {
                 stamp,
                 texture,
-                bind_group: bind_group.clone(),
+                view,
+                levels,
+                mips_generated,
+                linear_group,
+                nearest_group,
                 bytes,
             },
         );
@@ -283,7 +348,18 @@ impl TextureCache {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("mipmaps"),
             });
-        let group = self.bind_group_into(context, &mut encoder, image, layout, sampler, mips);
+        let group = self.bind_group_into(
+            context,
+            &mut encoder,
+            image,
+            ImageInterpolation::Linear,
+            ImageBindings {
+                layout,
+                linear: sampler,
+                nearest: sampler,
+            },
+            mips,
+        );
         {
             elg_core::elg_zone!("gpu submit: image upload");
 

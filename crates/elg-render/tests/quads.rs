@@ -371,6 +371,8 @@ fn image(rect: Rect, image: std::sync::Arc<elg_render::display::Image>) -> Comma
         uv: Rect::new(0.0, 0.0, 1.0, 1.0),
         image,
         opacity: 1.0,
+        interpolation: elg_render::display::ImageInterpolation::Linear,
+        tint: None,
     })
 }
 
@@ -423,6 +425,8 @@ fn an_image_draws_with_its_opacity_and_each_image_keeps_its_own_texture() {
         uv: Rect::new(0.0, 0.0, 1.0, 1.0),
         image: white.clone(),
         opacity: 0.5,
+        interpolation: elg_render::display::ImageInterpolation::Linear,
+        tint: None,
     });
     let s = scene(
         8,
@@ -460,4 +464,119 @@ fn an_image_draws_with_its_opacity_and_each_image_keeps_its_own_texture() {
         "{:?}",
         context.errors().first()
     );
+}
+
+#[test]
+fn nearest_interpolation_keeps_hard_pixel_edges_without_blending_neighbours() {
+    let Some(context) = context() else { return };
+    // 2x1 pixel art: left red, right blue.
+    let sprite = elg_render::display::Image::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]);
+    let s = scene(
+        20,
+        10,
+        vec![Command::Image(elg_render::display::ImageCommand {
+            rect: Rect::new(0.0, 0.0, 20.0, 10.0),
+            uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            image: sprite.clone(),
+            opacity: 1.0,
+            interpolation: elg_render::display::ImageInterpolation::Nearest,
+            tint: None,
+        })],
+    );
+    let frame = draw(&context, &s);
+    // Pixels right beside the centre boundary must stay pure red / pure blue, never blended purple.
+    assert_eq!(frame.at(9, 5), [255, 0, 0, 255]);
+    assert_eq!(frame.at(10, 5), [0, 0, 255, 255]);
+
+    // Drawing the same image once with Nearest and once with Linear shares one cached texture.
+    let both = scene(
+        40,
+        10,
+        vec![
+            Command::Image(elg_render::display::ImageCommand {
+                rect: Rect::new(0.0, 0.0, 20.0, 10.0),
+                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                image: sprite.clone(),
+                opacity: 1.0,
+                interpolation: elg_render::display::ImageInterpolation::Nearest,
+                tint: None,
+            }),
+            Command::Image(elg_render::display::ImageCommand {
+                rect: Rect::new(20.0, 0.0, 20.0, 10.0),
+                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                image: sprite,
+                opacity: 1.0,
+                interpolation: elg_render::display::ImageInterpolation::Linear,
+                tint: None,
+            }),
+        ],
+    );
+    let target = Target::offscreen(&context, 40, 10);
+    let mut renderer = Renderer::new();
+    renderer.render(&context, &both, &target);
+    let combined = Frame {
+        pixels: target.read_pixels(&context),
+        width: 40,
+    };
+    assert_eq!(combined.at(9, 5), [255, 0, 0, 255]);
+    assert_eq!(combined.at(10, 5), [0, 0, 255, 255]);
+    // Linear side blends red and blue across the seam.
+    let linear_seam = combined.at(30, 5);
+    assert!(
+        linear_seam[0] > 40 && linear_seam[2] > 40,
+        "expected linear blend across seam: {linear_seam:?}"
+    );
+    assert_eq!(renderer.textures().len(), 1);
+}
+
+#[test]
+fn template_tint_replaces_rgb_while_preserving_image_alpha() {
+    let Some(context) = context() else { return };
+    // 2x1 mask: left opaque black (alpha 255), right transparent white (alpha 0).
+    let mask = elg_render::display::Image::new(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 0]);
+    let s = scene(
+        8,
+        4,
+        vec![Command::Image(elg_render::display::ImageCommand {
+            rect: Rect::new(0.0, 0.0, 8.0, 4.0),
+            uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            image: mask,
+            opacity: 1.0,
+            interpolation: elg_render::display::ImageInterpolation::Nearest,
+            tint: Some(Color::rgb(0.0, 1.0, 0.0)),
+        })],
+    );
+    let frame = draw(&context, &s);
+    // Opaque black mask pixel becomes pure green; transparent pixel stays background black.
+    assert_eq!(frame.at(1, 2), [0, 255, 0, 255]);
+    assert_eq!(frame.at(6, 2), [0, 0, 0, 255]);
+}
+
+#[test]
+fn image_uv_subrect_draws_only_the_cropped_quadrant() {
+    let Some(context) = context() else { return };
+    // 2x2 sprite sheet: TL red, TR green, BL blue, BR yellow.
+    let sheet = elg_render::display::Image::new(
+        2,
+        2,
+        vec![
+            255, 0, 0, 255, 0, 255, 0, 255, // top row
+            0, 0, 255, 255, 255, 255, 0, 255, // bottom row
+        ],
+    );
+    let s = scene(
+        8,
+        8,
+        vec![Command::Image(elg_render::display::ImageCommand {
+            rect: Rect::new(0.0, 0.0, 8.0, 8.0),
+            uv: Rect::new(0.5, 0.5, 0.5, 0.5),
+            image: sheet,
+            opacity: 1.0,
+            interpolation: elg_render::display::ImageInterpolation::Nearest,
+            tint: None,
+        })],
+    );
+    let frame = draw(&context, &s);
+    assert_eq!(frame.at(1, 1), [255, 255, 0, 255]);
+    assert_eq!(frame.at(6, 6), [255, 255, 0, 255]);
 }
