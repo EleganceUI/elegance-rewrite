@@ -58,6 +58,7 @@ pub struct TabViewConfiguration {
     placement: TabPlacement,
     selection: IndexedSelection,
     content: View,
+    enabled: Rc<dyn Fn() -> bool>,
 }
 
 impl TabViewConfiguration {
@@ -85,6 +86,11 @@ impl TabViewConfiguration {
     /// The active tab's content view, switching dynamically as the selection changes.
     pub fn content(&self) -> View {
         self.content.clone()
+    }
+
+    /// False inside `.disabled(true)`. A tracked read.
+    pub fn is_enabled(&self) -> bool {
+        (self.enabled)()
     }
 }
 
@@ -243,6 +249,8 @@ struct TabViewShared {
     selection: LiveIndexedSelection,
     label_slots: Vec<ViewSlot>,
     active_tab: Rc<ActiveTabShared>,
+    environment: RefCell<EnvironmentValues>,
+    version: elg_reactive::State<u64>,
 }
 
 struct TabViewNode {
@@ -269,26 +277,35 @@ impl ViewNode for TabViewNode {
             host: Cell::new(None),
             context: RefCell::new(None),
         });
+        let shared = Rc::new(TabViewShared {
+            selection: live_selection,
+            label_slots,
+            active_tab: active_tab.clone(),
+            environment: RefCell::new(context.environment().clone()),
+            version: elg_reactive::State::new(0_u64),
+        });
+        let enabled: Rc<dyn Fn() -> bool> = {
+            let shared = shared.clone();
+
+            Rc::new(move || {
+                shared.version.get();
+
+                let environment = shared.environment.borrow().clone();
+
+                !environment.get::<crate::events::event_element::DisabledKey>()
+            })
+        };
         let config = TabViewConfiguration {
-            labels: label_slots.iter().map(ViewSlot::view).collect(),
+            labels: shared.label_slots.iter().map(ViewSlot::view).collect(),
             placement: self.placement,
             selection,
-            content: View::new(ActiveTabContent {
-                shared: active_tab.clone(),
-            }),
+            content: View::new(ActiveTabContent { shared: active_tab }),
+            enabled,
         };
 
         let id = style.0.make_body(config).lower(context);
 
-        context.tree().keep_binding(
-            id,
-            "tab_view_shared",
-            Rc::new(TabViewShared {
-                selection: live_selection,
-                label_slots,
-                active_tab,
-            }),
-        );
+        context.tree().keep_binding(id, "tab_view_shared", shared);
 
         id
     }
@@ -324,6 +341,8 @@ impl ViewNode for TabViewNode {
         }
 
         *shared.active_tab.contents.borrow_mut() = self.contents.clone();
+        *shared.environment.borrow_mut() = context.environment().clone();
+        shared.version.set(shared.version.peek() + 1);
 
         let next_selected = untrack(|| self.selection.selected());
 

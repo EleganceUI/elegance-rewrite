@@ -206,6 +206,11 @@ pub trait EnvironmentExt: IntoView + Sized {
     fn color_scheme(self, scheme: impl IntoProp<crate::styles::theme::ColorScheme>) -> View {
         self.environment::<crate::styles::theme::ColorSchemeKey>(scheme)
     }
+
+    /// Sets the [`Theme`](crate::Theme) for this view and everything inside it.
+    fn theme(self, theme: impl IntoProp<crate::styles::theme::Theme>) -> View {
+        self.environment::<crate::styles::theme::ThemeKey>(theme)
+    }
 }
 
 impl<V: IntoView> EnvironmentExt for V {}

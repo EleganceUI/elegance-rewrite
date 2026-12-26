@@ -139,7 +139,12 @@ impl RangeSliderConfiguration {
 /// the style draws the track, the active range fill, and the two thumbs.
 pub trait RangeSliderStyle: 'static {
     fn make_track(&self, slider: RangeSliderConfiguration) -> View;
-    fn make_fill(&self, slider: RangeSliderConfiguration) -> View;
+
+    /// The active range fill between the two thumbs; empty unless overridden.
+    fn make_fill(&self, _slider: RangeSliderConfiguration) -> View {
+        View::empty()
+    }
+
     fn make_thumb(&self, slider: RangeSliderConfiguration, thumb: RangeThumb) -> View;
 }
 

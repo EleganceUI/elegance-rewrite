@@ -6,6 +6,7 @@ use crate::controls::control::{IndexedSelection, IntoBinding, LiveIndexedSelecti
 use crate::environment::EnvironmentValues;
 use crate::environment::environment_ext::EnvironmentExt;
 use crate::environment::prop::Prop;
+use crate::events::event_element::DisabledKey;
 use crate::graphics::decoration::DecorationExt;
 use crate::graphics::shapes::Shape;
 use crate::layout::modifiers::{FlexibleFrameOptions, ViewExt};
@@ -17,15 +18,17 @@ use crate::tree::ElementId;
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_geometry::{EdgeInsets, VerticalAlignment};
 use elg_paint::{Color, ShapeStyle};
-use elg_reactive::{Binding, untrack};
+use elg_reactive::{Binding, State, untrack};
+use std::cell::RefCell;
 use std::rc::Rc;
 
-/// What a [`PickerStyle`] draws from: the labels of the options, which one is chosen, and choosing
-/// one.
+/// What a [`PickerStyle`] draws from: the labels of the options, which one is chosen, choosing
+/// one, and whether the picker is enabled.
 #[derive(Clone)]
 pub struct PickerConfiguration {
     labels: Vec<String>,
     selection: IndexedSelection,
+    enabled: Rc<dyn Fn() -> bool>,
 }
 
 impl PickerConfiguration {
@@ -42,6 +45,11 @@ impl PickerConfiguration {
     /// Chooses the option at `index`. An index past the last option chooses nothing.
     pub fn select(&self, index: usize) {
         self.selection.select(index);
+    }
+
+    /// False inside `.disabled(true)`. A tracked read.
+    pub fn is_enabled(&self) -> bool {
+        (self.enabled)()
     }
 }
 
@@ -106,14 +114,19 @@ impl<T: PartialEq + Clone + 'static> IntoView for Picker<T> {
 
         let selection = IndexedSelection::new(self.selection, values);
 
-        View::new(PickerNode {
-            configuration: PickerConfiguration { labels, selection },
-        })
+        View::new(PickerNode { labels, selection })
     }
 }
 
+struct PickerShared {
+    selection: LiveIndexedSelection,
+    environment: RefCell<EnvironmentValues>,
+    version: State<u64>,
+}
+
 struct PickerNode {
-    configuration: PickerConfiguration,
+    labels: Vec<String>,
+    selection: IndexedSelection,
 }
 
 impl ViewNode for PickerNode {
@@ -123,18 +136,32 @@ impl ViewNode for PickerNode {
 
     fn lower(&self, context: &LowerContext) -> ElementId {
         let style = untrack(|| context.environment().get::<PickerStyleKey>());
-        let live = LiveIndexedSelection::new(self.configuration.selection.clone());
+        let shared = Rc::new(PickerShared {
+            selection: LiveIndexedSelection::new(self.selection.clone()),
+            environment: RefCell::new(context.environment().clone()),
+            version: State::new(0_u64),
+        });
+        let enabled: Rc<dyn Fn() -> bool> = {
+            let shared = shared.clone();
+
+            Rc::new(move || {
+                shared.version.get();
+
+                let environment = shared.environment.borrow().clone();
+
+                !environment.get::<DisabledKey>()
+            })
+        };
         let config = PickerConfiguration {
-            labels: self.configuration.labels.clone(),
-            selection: live.as_selection(),
+            labels: self.labels.clone(),
+            selection: shared.selection.as_selection(),
+            enabled,
         };
 
         // A picker has no element of its own: its body is lowered in its place.
         let id = style.0.make_body(config).lower(context);
 
-        context
-            .tree()
-            .keep_binding(id, "picker_selection", Rc::new(live));
+        context.tree().keep_binding(id, "picker_selection", shared);
 
         id
     }
@@ -153,19 +180,21 @@ impl ViewNode for PickerNode {
             return false;
         };
 
-        if self.configuration.labels != old.configuration.labels {
+        if self.labels != old.labels {
             return false;
         }
 
-        let Some(live) = context
+        let Some(shared) = context
             .tree()
             .binding(id, "picker_selection")
-            .and_then(|entry| entry.downcast::<LiveIndexedSelection>().ok())
+            .and_then(|entry| entry.downcast::<PickerShared>().ok())
         else {
             return false;
         };
 
-        live.update(self.configuration.selection.clone());
+        *shared.environment.borrow_mut() = context.environment().clone();
+        shared.version.set(shared.version.peek() + 1);
+        shared.selection.update(self.selection.clone());
 
         true
     }

@@ -6,7 +6,7 @@
 //! three are in `crate::translate`, which the web platform shares); and what winit gives no time for
 //! is timed when it is translated.
 
-use crate::translate::{Clicks, POINTS_PER_NOTCH};
+use crate::translate::{Clicks, POINTS_PER_NOTCH, TouchTracker};
 use crate::{
     DropEvent, GesturePhase, InputEvent, Key, Modifiers, PointerButton, PointerSource, WindowId,
 };
@@ -26,10 +26,8 @@ struct PerWindow {
     hovering: bool,
     /// Whether files were dropped on it that the end of the drop has not been told of.
     dropped: bool,
-    /// The active touch contact currently driving pointer events, if any.
-    primary_touch: Option<u64>,
-    /// All active touch contacts on this window and their last logical positions.
-    touches: HashMap<u64, (f32, f32)>,
+    /// Active touch contacts and 2-finger pinch/rotate gesture synthesis.
+    touches: TouchTracker,
 }
 
 /// Turns events, remembering what the next ones need: the modifiers, where the pointer is, and the
@@ -175,7 +173,7 @@ impl Translator {
                 let state = self.windows.entry(window).or_default();
 
                 // While any touch is active, ignore synthetic cursor moves emitted alongside it (e.g. X11).
-                if state.primary_touch.is_some() || !state.touches.is_empty() {
+                if state.touches.has_active_touches() {
                     return Vec::new();
                 }
 
@@ -195,21 +193,10 @@ impl Translator {
             WindowEvent::Touch(touch) => self.touch(window, scale, touch, now),
             WindowEvent::Focused(false) => {
                 let state = self.windows.entry(window).or_default();
-                let Some(id) = state.primary_touch.take() else {
-                    state.touches.clear();
 
-                    return Vec::new();
-                };
-                let position = state.touches.remove(&id).unwrap_or(state.position);
-
-                state.touches.clear();
-                self.clicks.cancel(window, PointerButton::Left);
-
-                vec![InputEvent::PointerCancel {
-                    position,
-                    button: PointerButton::Left,
-                    source: PointerSource::Touch,
-                }]
+                state
+                    .touches
+                    .cancel_all(window, state.position, &mut self.clicks)
             }
             WindowEvent::CursorLeft { .. } => vec![InputEvent::PointerLeft],
             WindowEvent::HoveredFile(path) => {
@@ -332,98 +319,41 @@ impl Translator {
             finite((touch.location.y / scale) as f32),
         );
         let state = self.windows.entry(window).or_default();
-
-        match touch.phase {
-            TouchPhase::Started => {
-                state.touches.insert(touch.id, position);
-
-                if state.primary_touch.is_some() {
-                    return Vec::new();
-                }
-
-                state.primary_touch = Some(touch.id);
-                state.position = position;
-
-                let clicks = self.clicks.press(
-                    window,
-                    PointerButton::Left,
-                    PointerSource::Touch,
-                    position,
-                    now,
-                );
-
-                vec![InputEvent::PointerButton {
-                    pressed: true,
-                    position,
-                    button: PointerButton::Left,
-                    clicks,
-                    modifiers: self.modifiers,
-                    source: PointerSource::Touch,
-                }]
-            }
+        let events = match touch.phase {
+            TouchPhase::Started => state.touches.started(
+                window,
+                touch.id,
+                position,
+                self.modifiers,
+                now,
+                &mut self.clicks,
+            ),
             TouchPhase::Moved => {
-                if let Some(slot) = state.touches.get_mut(&touch.id) {
-                    *slot = position;
-                }
-
-                if state.primary_touch != Some(touch.id) {
-                    return Vec::new();
-                }
-
-                state.position = position;
-
-                vec![InputEvent::PointerMoved {
-                    position,
-                    modifiers: self.modifiers,
-                    source: PointerSource::Touch,
-                }]
+                state
+                    .touches
+                    .moved(window, touch.id, position, self.modifiers, &mut self.clicks)
             }
             TouchPhase::Ended => {
-                state.touches.remove(&touch.id);
-
-                if state.primary_touch != Some(touch.id) {
-                    return Vec::new();
-                }
-
-                state.primary_touch = None;
-                state.position = position;
-
-                let clicks = self.clicks.release(window, PointerButton::Left);
-
-                vec![InputEvent::PointerButton {
-                    pressed: false,
-                    position,
-                    button: PointerButton::Left,
-                    clicks,
-                    modifiers: self.modifiers,
-                    source: PointerSource::Touch,
-                }]
+                state
+                    .touches
+                    .ended(window, touch.id, position, self.modifiers, &mut self.clicks)
             }
-            TouchPhase::Cancelled => {
-                let last = state.touches.remove(&touch.id);
+            TouchPhase::Cancelled => state.touches.cancelled(
+                window,
+                touch.id,
+                position,
+                state.position,
+                &mut self.clicks,
+            ),
+        };
 
-                if state.primary_touch != Some(touch.id) {
-                    return Vec::new();
-                }
-
-                state.primary_touch = None;
-
-                // Capture-loss cancellations may carry (0, 0); prefer the last known touch position.
-                let position = if position == (0.0, 0.0) {
-                    last.unwrap_or(state.position)
-                } else {
-                    position
-                };
-
-                self.clicks.cancel(window, PointerButton::Left);
-
-                vec![InputEvent::PointerCancel {
-                    position,
-                    button: PointerButton::Left,
-                    source: PointerSource::Touch,
-                }]
-            }
+        if let Some(last) = state.touches.last_position() {
+            state.position = last;
+        } else if matches!(touch.phase, TouchPhase::Ended) {
+            state.position = position;
         }
+
+        events
     }
 
     fn scroll(
@@ -1050,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn touch_events_translate_to_touch_pointer_events_and_isolate_secondary_fingers() {
+    fn touch_events_translate_to_touch_pointer_events_and_isolate_small_secondary_contacts() {
         let mut t = Translator::default();
 
         // Primary finger down at scale 2.0 -> (20, 40) logical points.
@@ -1077,7 +1007,7 @@ mod tests {
                 .is_empty()
         );
 
-        // Secondary finger is ignored so it cannot corrupt primary pointer state.
+        // Brief secondary finger tap within gesture slop does not cancel or corrupt primary touch.
         assert!(
             t.translate(
                 WINDOW,
@@ -1091,13 +1021,22 @@ mod tests {
             t.translate(
                 WINDOW,
                 2.0,
-                &touch_event(2, TouchPhase::Moved, 220.0, 220.0),
+                &touch_event(2, TouchPhase::Moved, 202.0, 202.0),
                 0.03
             )
             .is_empty()
         );
+        assert!(
+            t.translate(
+                WINDOW,
+                2.0,
+                &touch_event(2, TouchPhase::Ended, 202.0, 202.0),
+                0.035
+            )
+            .is_empty()
+        );
 
-        // Primary finger moves and lifts cleanly.
+        // Primary finger moves and lifts cleanly once it is the sole contact again.
         assert_eq!(
             one(
                 &mut t,
@@ -1127,6 +1066,349 @@ mod tests {
                 source: PointerSource::Touch,
             }
         );
+    }
+
+    #[test]
+    fn two_finger_pinch_synthesizes_magnify_events_and_cancels_primary_touch() {
+        let mut t = Translator::default();
+
+        // Two fingers down horizontally at (100, 100) and (200, 100) -> distance 100, midpoint (150, 100).
+        one(
+            &mut t,
+            1.0,
+            &touch_event(1, TouchPhase::Started, 100.0, 100.0),
+            0.0,
+        );
+        assert!(
+            t.translate(
+                WINDOW,
+                1.0,
+                &touch_event(2, TouchPhase::Started, 200.0, 100.0),
+                0.01
+            )
+            .is_empty()
+        );
+
+        // Move within deadzone (2pt spread) produces nothing.
+        assert!(
+            t.translate(
+                WINDOW,
+                1.0,
+                &touch_event(2, TouchPhase::Moved, 202.0, 100.0),
+                0.02
+            )
+            .is_empty()
+        );
+
+        // Spread finger 2 to (250, 100) -> distance 150 (1.5x), midpoint (175, 100).
+        let spread = t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(2, TouchPhase::Moved, 250.0, 100.0),
+            0.03,
+        );
+        assert_eq!(spread.len(), 3, "{spread:?}");
+        assert_eq!(
+            spread[0],
+            InputEvent::PointerCancel {
+                position: (100.0, 100.0),
+                button: PointerButton::Left,
+                source: PointerSource::Touch,
+            }
+        );
+        assert_eq!(
+            spread[1],
+            InputEvent::Magnify {
+                position: (175.0, 100.0),
+                amount: 0.0,
+                phase: GesturePhase::Began,
+            }
+        );
+        let InputEvent::Magnify {
+            position,
+            amount,
+            phase,
+        } = spread[2]
+        else {
+            panic!("expected magnify changed: {spread:?}");
+        };
+        assert_eq!(position, (175.0, 100.0));
+        assert_eq!(phase, GesturePhase::Changed);
+        assert!((amount - 0.5).abs() < 1e-4, "amount={amount}");
+
+        // Pinch back to distance 75 (0.5x of 150 -> amount -0.5), midpoint (137.5, 100).
+        let pinch = one(
+            &mut t,
+            1.0,
+            &touch_event(2, TouchPhase::Moved, 175.0, 100.0),
+            0.04,
+        );
+        let InputEvent::Magnify {
+            position,
+            amount,
+            phase,
+        } = pinch
+        else {
+            panic!("expected magnify changed: {pinch:?}");
+        };
+        assert_eq!(position, (137.5, 100.0));
+        assert_eq!(phase, GesturePhase::Changed);
+        assert!((amount - (-0.5)).abs() < 1e-4, "amount={amount}");
+
+        // Lifting either finger ends the gesture without emitting a stray button release.
+        assert_eq!(
+            one(
+                &mut t,
+                1.0,
+                &touch_event(1, TouchPhase::Ended, 100.0, 100.0),
+                0.05
+            ),
+            InputEvent::Magnify {
+                position: (137.5, 100.0),
+                amount: 0.0,
+                phase: GesturePhase::Ended,
+            }
+        );
+        assert!(
+            t.translate(
+                WINDOW,
+                1.0,
+                &touch_event(2, TouchPhase::Ended, 175.0, 100.0),
+                0.06
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn two_finger_twist_synthesizes_clockwise_rotate_across_wrap_boundary() {
+        let mut t = Translator::default();
+
+        // Anchor finger 1 at (100, 100), finger 2 at (200, 100) (angle 0, radius 100).
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(1, TouchPhase::Started, 100.0, 100.0),
+            0.0,
+        );
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(2, TouchPhase::Started, 200.0, 100.0),
+            0.01,
+        );
+
+        // Rotate 90 degrees clockwise in y-down space: finger 2 moves to (100, 200).
+        let turn1 = t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(2, TouchPhase::Moved, 100.0, 200.0),
+            0.02,
+        );
+        assert_eq!(turn1.len(), 3, "{turn1:?}");
+        assert!(matches!(turn1[0], InputEvent::PointerCancel { .. }));
+        assert_eq!(
+            turn1[1],
+            InputEvent::Rotate {
+                position: (100.0, 150.0),
+                degrees: 0.0,
+                phase: GesturePhase::Began,
+            }
+        );
+        let InputEvent::Rotate { degrees, phase, .. } = turn1[2] else {
+            panic!("expected rotate changed: {turn1:?}");
+        };
+        assert_eq!(phase, GesturePhase::Changed);
+        assert!((degrees - 90.0).abs() < 1e-3, "degrees={degrees}");
+
+        // Continue 90 deg clockwise to (0, 100) (angle +PI), then 90 deg more to (100, 0) (angle -PI/2).
+        let InputEvent::Rotate { degrees: d2, .. } = one(
+            &mut t,
+            1.0,
+            &touch_event(2, TouchPhase::Moved, 0.0, 100.0),
+            0.03,
+        ) else {
+            panic!("expected rotate changed");
+        };
+        assert!((d2 - 90.0).abs() < 1e-3, "d2={d2}");
+
+        let InputEvent::Rotate { degrees: d3, .. } = one(
+            &mut t,
+            1.0,
+            &touch_event(2, TouchPhase::Moved, 100.0, 0.0),
+            0.04,
+        ) else {
+            panic!("expected rotate changed");
+        };
+        assert!((d3 - 90.0).abs() < 1e-3, "d3={d3}");
+
+        // Lifting finger 2 ends the rotation cleanly.
+        assert_eq!(
+            one(
+                &mut t,
+                1.0,
+                &touch_event(2, TouchPhase::Ended, 100.0, 0.0),
+                0.05
+            ),
+            InputEvent::Rotate {
+                position: (100.0, 50.0),
+                degrees: 0.0,
+                phase: GesturePhase::Ended,
+            }
+        );
+    }
+
+    #[test]
+    fn third_finger_ends_active_gesture_and_cancel_or_focus_loss_cancels_it() {
+        let mut t = Translator::default();
+
+        // Start a pinch and verify a 3rd finger ends it cleanly.
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(1, TouchPhase::Started, 0.0, 0.0),
+            0.0,
+        );
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(2, TouchPhase::Started, 100.0, 0.0),
+            0.01,
+        );
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(2, TouchPhase::Moved, 150.0, 0.0),
+            0.02,
+        );
+
+        assert_eq!(
+            one(
+                &mut t,
+                1.0,
+                &touch_event(3, TouchPhase::Started, 50.0, 50.0),
+                0.03
+            ),
+            InputEvent::Magnify {
+                position: (75.0, 0.0),
+                amount: 0.0,
+                phase: GesturePhase::Ended,
+            }
+        );
+
+        // Lift finger 3 so 2 contacts remain, pinch again, then cancel via TouchPhase::Cancelled.
+        assert!(
+            t.translate(
+                WINDOW,
+                1.0,
+                &touch_event(3, TouchPhase::Ended, 50.0, 50.0),
+                0.04
+            )
+            .is_empty()
+        );
+        let resumed = t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(2, TouchPhase::Moved, 200.0, 0.0),
+            0.05,
+        );
+        assert_eq!(resumed.len(), 2, "{resumed:?}");
+        assert!(matches!(
+            resumed[0],
+            InputEvent::Magnify {
+                phase: GesturePhase::Began,
+                ..
+            }
+        ));
+        assert_eq!(
+            one(
+                &mut t,
+                1.0,
+                &touch_event(2, TouchPhase::Cancelled, 0.0, 0.0),
+                0.06
+            ),
+            InputEvent::Magnify {
+                position: (100.0, 0.0),
+                amount: 0.0,
+                phase: GesturePhase::Cancelled,
+            }
+        );
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(1, TouchPhase::Ended, 0.0, 0.0),
+            0.07,
+        );
+
+        // Start a pinch and verify Focused(false) cancels it cleanly.
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(10, TouchPhase::Started, 0.0, 0.0),
+            1.0,
+        );
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(11, TouchPhase::Started, 100.0, 0.0),
+            1.01,
+        );
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(11, TouchPhase::Moved, 160.0, 0.0),
+            1.02,
+        );
+        assert_eq!(
+            one(&mut t, 1.0, &WindowEvent::Focused(false), 1.03),
+            InputEvent::Magnify {
+                position: (80.0, 0.0),
+                amount: 0.0,
+                phase: GesturePhase::Cancelled,
+            }
+        );
+    }
+
+    #[test]
+    fn coincident_two_finger_contacts_never_emit_non_finite_values() {
+        let mut t = Translator::default();
+
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(1, TouchPhase::Started, 50.0, 50.0),
+            0.0,
+        );
+        t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(2, TouchPhase::Started, 50.0, 50.0),
+            0.01,
+        );
+
+        // First separation establishes the baseline without dividing by zero.
+        assert!(
+            t.translate(
+                WINDOW,
+                1.0,
+                &touch_event(2, TouchPhase::Moved, 100.0, 50.0),
+                0.02
+            )
+            .is_empty()
+        );
+
+        // Subsequent spread produces finite magnify events.
+        let events = t.translate(
+            WINDOW,
+            1.0,
+            &touch_event(2, TouchPhase::Moved, 150.0, 50.0),
+            0.03,
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            InputEvent::Magnify { amount, phase: GesturePhase::Changed, .. }
+            if amount.is_finite() && (*amount - 1.0).abs() < 1e-4
+        )));
     }
 
     #[test]

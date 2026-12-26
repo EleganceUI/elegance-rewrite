@@ -71,37 +71,34 @@ impl State {
     }
 
     fn cancel_active_touch(&self) {
-        if self.primary_touch.replace(None).is_none() {
-            return;
-        }
+        let events = self.touches.borrow_mut().cancel_all();
 
-        self.clicks
-            .borrow_mut()
-            .cancel(self.id, PointerButton::Left);
-        self.push(InputEvent::PointerCancel {
-            position: self.last_touch_pos.get(),
-            button: PointerButton::Left,
-            source: PointerSource::Touch,
-        });
+        for event in events {
+            self.push(event);
+        }
     }
 
     fn pointer_moved(&self, event: &PointerEvent) {
         let source = Self::pointer_source(event);
-
-        // Secondary fingers do not move the primary pointer.
-        if source == PointerSource::Touch && self.primary_touch.get() != Some(event.pointer_id()) {
-            return;
-        }
-
         let position = self.position(event);
+        let modifiers = modifiers_of_mouse(event);
 
         if source == PointerSource::Touch {
-            self.last_touch_pos.set(position);
+            let events = self
+                .touches
+                .borrow_mut()
+                .move_to(event.pointer_id(), position, modifiers);
+
+            for input in events {
+                self.push(input);
+            }
+
+            return;
         }
 
         self.push(InputEvent::PointerMoved {
             position,
-            modifiers: modifiers_of_mouse(event),
+            modifiers,
             source,
         });
     }
@@ -109,44 +106,45 @@ impl State {
     fn pointer_button(&self, event: &PointerEvent, pressed: bool) {
         let position = self.position(event);
         let source = Self::pointer_source(event);
-        let button = if source == PointerSource::Touch {
-            PointerButton::Left
-        } else {
-            button_from_dom(event.button())
-        };
+        let modifiers = modifiers_of_mouse(event);
 
         if source == PointerSource::Touch {
-            let id = event.pointer_id();
-
             if pressed {
-                if self.primary_touch.get().is_some() {
-                    if event.is_primary() {
-                        // Previous primary touch lost its up/cancel; reset cleanly before starting a new one.
-                        self.cancel_active_touch();
-                    } else {
-                        return;
-                    }
-                }
-
-                self.primary_touch.set(Some(id));
-                self.last_touch_pos.set(position);
-            } else if self.primary_touch.get() != Some(id) {
-                return;
-            } else {
-                self.primary_touch.set(None);
-                self.last_touch_pos.set(position);
+                self.take_keyboard();
+                let _ = self.canvas.set_pointer_capture(event.pointer_id());
             }
-        } else if pressed {
-            self.active_button.set(Some(button));
-        } else if self.active_button.get() == Some(button) {
-            self.active_button.set(None);
+
+            let events = if pressed {
+                self.touches.borrow_mut().down(
+                    event.pointer_id(),
+                    event.is_primary(),
+                    position,
+                    modifiers,
+                    seconds_now(),
+                )
+            } else {
+                self.touches
+                    .borrow_mut()
+                    .up(event.pointer_id(), position, modifiers)
+            };
+
+            for input in events {
+                self.push(input);
+            }
+
+            return;
         }
 
+        let button = button_from_dom(event.button());
+
         if pressed {
+            self.active_button.set(Some(button));
             // The keyboard goes where the user pressed, and the pointer is the canvas's until the
             // release, wherever it goes.
             self.take_keyboard();
             let _ = self.canvas.set_pointer_capture(event.pointer_id());
+        } else if self.active_button.get() == Some(button) {
+            self.active_button.set(None);
         }
 
         let clicks = if pressed {
@@ -162,21 +160,29 @@ impl State {
             position,
             button,
             clicks,
-            modifiers: modifiers_of_mouse(event),
+            modifiers,
             source,
         });
     }
 
     fn pointer_cancel(&self, event: &PointerEvent) {
         let source = Self::pointer_source(event);
-        let button = if source == PointerSource::Touch {
-            if self.primary_touch.get() != Some(event.pointer_id()) {
-                return;
+        let position = self.position(event);
+
+        if source == PointerSource::Touch {
+            let events = self
+                .touches
+                .borrow_mut()
+                .cancel(event.pointer_id(), position);
+
+            for input in events {
+                self.push(input);
             }
 
-            self.primary_touch.set(None);
-            PointerButton::Left
-        } else if event.button() >= 0 {
+            return;
+        }
+
+        let button = if event.button() >= 0 {
             let button = button_from_dom(event.button());
 
             if self.active_button.get() == Some(button) {
@@ -190,7 +196,7 @@ impl State {
 
         self.clicks.borrow_mut().cancel(self.id, button);
         self.push(InputEvent::PointerCancel {
-            position: self.position(event),
+            position,
             button,
             source,
         });

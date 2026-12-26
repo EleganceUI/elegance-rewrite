@@ -5,8 +5,21 @@
 // Without the window system and off the web nothing uses it, and its tests do.
 #![cfg_attr(not(any(feature = "system", target_arch = "wasm32")), allow(dead_code))]
 
-use crate::{InputEvent, Key, Modifiers, PointerButton, PointerSource, WindowId};
+use crate::{GesturePhase, InputEvent, Key, Modifiers, PointerButton, PointerSource, WindowId};
 use std::collections::HashMap;
+
+/// Minimum separation in logical points between two contacts before computing
+/// scale ratios or rotation angles.
+const MIN_TWO_FINGER_DISTANCE: f32 = 1.0;
+
+/// Change in inter-finger distance (in logical points) required to begin a pinch gesture.
+const MAGNIFY_SLOP: f32 = 4.0;
+
+/// Change in inter-finger angle (in degrees) required to begin a rotation gesture.
+const ROTATE_SLOP_DEGREES: f32 = 3.0;
+
+/// Minimum non-zero gesture delta emitted in a `Changed` step.
+const GESTURE_DELTA_EPSILON: f32 = 1e-6;
 
 /// How long after a press another press of the same button still counts toward the same click.
 const CLICK_TIME: f64 = 0.5;
@@ -138,6 +151,464 @@ pub(crate) fn key_events(
     }
 
     events
+}
+
+/// Wraps an angle difference in radians into `(-PI, PI]`.
+fn wrap_radians(mut delta: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+
+    if !delta.is_finite() {
+        return 0.0;
+    }
+
+    while delta > PI {
+        delta -= TAU;
+    }
+
+    while delta <= -PI {
+        delta += TAU;
+    }
+
+    delta
+}
+
+/// Computes `(midpoint, distance, angle_radians)` from two contact points in logical points
+/// (x right, y down, so increasing angle is clockwise).
+fn pair_geometry(a: (f32, f32), b: (f32, f32)) -> ((f32, f32), f32, f32) {
+    let midpoint = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let distance = dx.hypot(dy);
+    let angle = dy.atan2(dx);
+
+    (midpoint, distance, angle)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TwoFingerBaseline {
+    initial_distance: f32,
+    initial_angle: f32,
+    last_distance: f32,
+    last_angle: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TwoFingerState {
+    /// Ordered contact pair kept stable while both contacts remain down.
+    ids: (u64, u64),
+    baseline: Option<TwoFingerBaseline>,
+    midpoint: (f32, f32),
+    magnify_active: bool,
+    rotate_active: bool,
+}
+
+impl TwoFingerState {
+    fn new(ids: (u64, u64), a: (f32, f32), b: (f32, f32)) -> Self {
+        let (midpoint, distance, angle) = pair_geometry(a, b);
+        let baseline = (distance.is_finite() && distance >= MIN_TWO_FINGER_DISTANCE).then_some(
+            TwoFingerBaseline {
+                initial_distance: distance,
+                initial_angle: angle,
+                last_distance: distance,
+                last_angle: angle,
+            },
+        );
+
+        Self {
+            ids,
+            baseline,
+            midpoint,
+            magnify_active: false,
+            rotate_active: false,
+        }
+    }
+}
+
+/// Tracks active touch contacts on one window, routing single-finger touches to pointer events
+/// and synthesizing [`InputEvent::Magnify`] and [`InputEvent::Rotate`] from 2-finger gestures.
+#[derive(Default)]
+pub(crate) struct TouchTracker {
+    primary: Option<u64>,
+    last_primary_pos: (f32, f32),
+    touches: HashMap<u64, (f32, f32)>,
+    two_finger: Option<TwoFingerState>,
+}
+
+impl TouchTracker {
+    /// Whether any touch contact is currently active on this window.
+    pub(crate) fn has_active_touches(&self) -> bool {
+        self.primary.is_some() || !self.touches.is_empty()
+    }
+
+    /// Last known position of the primary contact or the active 2-finger midpoint, if any.
+    pub(crate) fn last_position(&self) -> Option<(f32, f32)> {
+        if let Some(state) = self.two_finger {
+            return Some(state.midpoint);
+        }
+
+        if self.primary.is_some() {
+            return Some(self.last_primary_pos);
+        }
+
+        None
+    }
+
+    /// Handles a touch contact going down.
+    pub(crate) fn started(
+        &mut self,
+        window: WindowId,
+        id: u64,
+        position: (f32, f32),
+        modifiers: Modifiers,
+        now: f64,
+        clicks: &mut Clicks,
+    ) -> Vec<InputEvent> {
+        self.touches.insert(id, position);
+
+        let mut events = Vec::new();
+
+        match self.touches.len() {
+            1 => {
+                if self.primary.is_none() {
+                    self.primary = Some(id);
+                    self.last_primary_pos = position;
+
+                    let count = clicks.press(
+                        window,
+                        PointerButton::Left,
+                        PointerSource::Touch,
+                        position,
+                        now,
+                    );
+
+                    events.push(InputEvent::PointerButton {
+                        pressed: true,
+                        position,
+                        button: PointerButton::Left,
+                        clicks: count,
+                        modifiers,
+                        source: PointerSource::Touch,
+                    });
+                }
+            }
+            2 => {
+                self.init_two_finger();
+            }
+            _ => {
+                // A third finger ends any active 2-finger pinch or rotate gesture cleanly.
+                self.finish_two_finger(GesturePhase::Ended, &mut events);
+            }
+        }
+
+        events
+    }
+
+    /// Handles a touch contact moving.
+    pub(crate) fn moved(
+        &mut self,
+        window: WindowId,
+        id: u64,
+        position: (f32, f32),
+        modifiers: Modifiers,
+        clicks: &mut Clicks,
+    ) -> Vec<InputEvent> {
+        let Some(slot) = self.touches.get_mut(&id) else {
+            return Vec::new();
+        };
+
+        *slot = position;
+
+        if self.touches.len() == 2 {
+            return self.update_two_finger(window, clicks);
+        }
+
+        if self.touches.len() == 1 && self.primary == Some(id) {
+            self.last_primary_pos = position;
+
+            return vec![InputEvent::PointerMoved {
+                position,
+                modifiers,
+                source: PointerSource::Touch,
+            }];
+        }
+
+        Vec::new()
+    }
+
+    /// Handles a touch contact lifting cleanly.
+    pub(crate) fn ended(
+        &mut self,
+        window: WindowId,
+        id: u64,
+        position: (f32, f32),
+        modifiers: Modifiers,
+        clicks: &mut Clicks,
+    ) -> Vec<InputEvent> {
+        self.touches.remove(&id);
+
+        let mut events = Vec::new();
+
+        self.finish_two_finger(GesturePhase::Ended, &mut events);
+
+        if self.touches.len() == 2 {
+            self.init_two_finger();
+        }
+
+        if self.primary == Some(id) {
+            self.primary = None;
+            self.last_primary_pos = position;
+
+            let count = clicks.release(window, PointerButton::Left);
+
+            events.push(InputEvent::PointerButton {
+                pressed: false,
+                position,
+                button: PointerButton::Left,
+                clicks: count,
+                modifiers,
+                source: PointerSource::Touch,
+            });
+        }
+
+        events
+    }
+
+    /// Handles a single touch contact being cancelled by the system.
+    pub(crate) fn cancelled(
+        &mut self,
+        window: WindowId,
+        id: u64,
+        position: (f32, f32),
+        fallback_position: (f32, f32),
+        clicks: &mut Clicks,
+    ) -> Vec<InputEvent> {
+        let last = self.touches.remove(&id);
+
+        let mut events = Vec::new();
+
+        self.finish_two_finger(GesturePhase::Cancelled, &mut events);
+
+        if self.touches.len() == 2 {
+            self.init_two_finger();
+        }
+
+        if self.primary == Some(id) {
+            self.primary = None;
+
+            // Capture-loss cancellations may carry (0, 0); prefer the last known touch position.
+            let position = if position == (0.0, 0.0) {
+                last.unwrap_or(fallback_position)
+            } else {
+                position
+            };
+
+            clicks.cancel(window, PointerButton::Left);
+            events.push(InputEvent::PointerCancel {
+                position,
+                button: PointerButton::Left,
+                source: PointerSource::Touch,
+            });
+        }
+
+        events
+    }
+
+    /// Cancels all active touches and any active 2-finger gesture (e.g. on focus loss or blur).
+    pub(crate) fn cancel_all(
+        &mut self,
+        window: WindowId,
+        fallback_position: (f32, f32),
+        clicks: &mut Clicks,
+    ) -> Vec<InputEvent> {
+        let mut events = Vec::new();
+
+        self.finish_two_finger(GesturePhase::Cancelled, &mut events);
+
+        if let Some(id) = self.primary.take() {
+            let position =
+                self.touches
+                    .remove(&id)
+                    .unwrap_or(if self.last_primary_pos != (0.0, 0.0) {
+                        self.last_primary_pos
+                    } else {
+                        fallback_position
+                    });
+
+            clicks.cancel(window, PointerButton::Left);
+            events.push(InputEvent::PointerCancel {
+                position,
+                button: PointerButton::Left,
+                source: PointerSource::Touch,
+            });
+        }
+
+        self.touches.clear();
+
+        events
+    }
+
+    fn init_two_finger(&mut self) {
+        let mut ids: Vec<u64> = self.touches.keys().copied().collect();
+
+        if ids.len() != 2 {
+            self.two_finger = None;
+
+            return;
+        }
+
+        ids.sort_unstable();
+
+        // Keep the primary contact first when present so the pair order is stable.
+        let ordered = if self.primary == Some(ids[1]) {
+            (ids[1], ids[0])
+        } else {
+            (ids[0], ids[1])
+        };
+        let a = self.touches[&ordered.0];
+        let b = self.touches[&ordered.1];
+
+        self.two_finger = Some(TwoFingerState::new(ordered, a, b));
+    }
+
+    fn cancel_primary_for_gesture(
+        &mut self,
+        window: WindowId,
+        clicks: &mut Clicks,
+        events: &mut Vec<InputEvent>,
+    ) {
+        let Some(id) = self.primary.take() else {
+            return;
+        };
+
+        let position = self
+            .touches
+            .get(&id)
+            .copied()
+            .unwrap_or(self.last_primary_pos);
+
+        clicks.cancel(window, PointerButton::Left);
+        events.push(InputEvent::PointerCancel {
+            position,
+            button: PointerButton::Left,
+            source: PointerSource::Touch,
+        });
+    }
+
+    fn update_two_finger(&mut self, window: WindowId, clicks: &mut Clicks) -> Vec<InputEvent> {
+        if self.two_finger.is_none() {
+            self.init_two_finger();
+        }
+
+        let Some(mut state) = self.two_finger else {
+            return Vec::new();
+        };
+        let (Some(&a), Some(&b)) = (
+            self.touches.get(&state.ids.0),
+            self.touches.get(&state.ids.1),
+        ) else {
+            self.two_finger = None;
+
+            return Vec::new();
+        };
+
+        let (midpoint, distance, angle) = pair_geometry(a, b);
+        state.midpoint = midpoint;
+
+        if !distance.is_finite() || distance < MIN_TWO_FINGER_DISTANCE {
+            self.two_finger = Some(state);
+
+            return Vec::new();
+        }
+
+        let Some(mut base) = state.baseline else {
+            state.baseline = Some(TwoFingerBaseline {
+                initial_distance: distance,
+                initial_angle: angle,
+                last_distance: distance,
+                last_angle: angle,
+            });
+            self.two_finger = Some(state);
+
+            return Vec::new();
+        };
+
+        let mut events = Vec::new();
+
+        if !state.magnify_active && (distance - base.initial_distance).abs() >= MAGNIFY_SLOP {
+            self.cancel_primary_for_gesture(window, clicks, &mut events);
+            state.magnify_active = true;
+            events.push(InputEvent::Magnify {
+                position: midpoint,
+                amount: 0.0,
+                phase: GesturePhase::Began,
+            });
+        }
+
+        if state.magnify_active {
+            let amount = (distance / base.last_distance) - 1.0;
+
+            if amount.is_finite() && amount.abs() > GESTURE_DELTA_EPSILON {
+                base.last_distance = distance;
+                events.push(InputEvent::Magnify {
+                    position: midpoint,
+                    amount,
+                    phase: GesturePhase::Changed,
+                });
+            }
+        }
+
+        let total_turn = wrap_radians(angle - base.initial_angle).to_degrees();
+
+        if !state.rotate_active && total_turn.abs() >= ROTATE_SLOP_DEGREES {
+            self.cancel_primary_for_gesture(window, clicks, &mut events);
+            state.rotate_active = true;
+            events.push(InputEvent::Rotate {
+                position: midpoint,
+                degrees: 0.0,
+                phase: GesturePhase::Began,
+            });
+        }
+
+        if state.rotate_active {
+            let degrees = wrap_radians(angle - base.last_angle).to_degrees();
+
+            if degrees.is_finite() && degrees.abs() > GESTURE_DELTA_EPSILON {
+                base.last_angle = angle;
+                events.push(InputEvent::Rotate {
+                    position: midpoint,
+                    degrees,
+                    phase: GesturePhase::Changed,
+                });
+            }
+        }
+
+        state.baseline = Some(base);
+        self.two_finger = Some(state);
+
+        events
+    }
+
+    fn finish_two_finger(&mut self, phase: GesturePhase, events: &mut Vec<InputEvent>) {
+        let Some(state) = self.two_finger.take() else {
+            return;
+        };
+
+        if state.magnify_active {
+            events.push(InputEvent::Magnify {
+                position: state.midpoint,
+                amount: 0.0,
+                phase,
+            });
+        }
+
+        if state.rotate_active {
+            events.push(InputEvent::Rotate {
+                position: state.midpoint,
+                degrees: 0.0,
+                phase,
+            });
+        }
+    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use super::listen::Listener;
 use super::shared::Shared;
 use super::text_field::TextField;
 use crate::translate::Clicks;
+use crate::web::translate::TouchTranslator;
 use crate::{Cursor, Event, Handles, InputEvent, Window, WindowDesc, WindowId};
 use elg_core::{Error, ErrorKind};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WebDisplayHandle, WebWindowHandle};
@@ -40,10 +41,8 @@ pub(super) struct State {
     /// Something is dragged over the canvas from outside the page.
     pub(super) dragging: Cell<bool>,
     pub(super) clicks: RefCell<Clicks>,
-    /// The DOM `pointer_id` of the primary active touch contact, if any.
-    pub(super) primary_touch: Cell<Option<i32>>,
-    /// Last known canvas position of the active primary touch contact, used on synthetic cancel.
-    pub(super) last_touch_pos: Cell<(f32, f32)>,
+    /// Active touch contacts and 2-finger pinch/rotate gesture synthesis.
+    pub(super) touches: RefCell<TouchTranslator>,
     /// Most recently pressed non-touch pointer button, used if `pointercancel` reports `-1`.
     pub(super) active_button: Cell<Option<crate::PointerButton>>,
     /// The window has the keyboard (`keyboard_is_ours`), as it was last told.
@@ -202,8 +201,7 @@ impl State {
             field,
             dragging: Cell::new(false),
             clicks: RefCell::new(Clicks::default()),
-            primary_touch: Cell::new(None),
-            last_touch_pos: Cell::new((0.0, 0.0)),
+            touches: RefCell::new(TouchTranslator::new(id)),
             active_button: Cell::new(None),
             has_keyboard: Cell::new(false),
             page_focused: Cell::new(
