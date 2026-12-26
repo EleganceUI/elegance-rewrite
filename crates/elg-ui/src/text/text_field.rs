@@ -21,6 +21,9 @@ use crate::graphics::paint::DisplayList;
 use crate::graphics::shapes::Shape;
 use crate::layout::Layout;
 use crate::layout::modifiers::ViewExt;
+use crate::styles::redacted::{
+    RedactedKey, control_placeholder_radius, paint_placeholder, redaction_prop,
+};
 use crate::styles::theme::{ForegroundKey, ThemeColor, TintKey};
 use crate::text::field_state::{FieldColors, FieldMetrics, FieldState, Shared, Styler};
 use crate::text::font::{FontKey, FontsKey};
@@ -309,16 +312,34 @@ impl ViewNode for TextField {
                 filtered: true,
                 environment,
             },
+            redacted: None,
         });
 
         context.bind_as(
             id,
             "enabled",
-            Prop::from_environment(|environment| !environment.get::<DisabledKey>()),
+            Prop::from_environment(|environment| {
+                !environment.get::<DisabledKey>() && !environment.get::<RedactedKey>()
+            }),
             |element: &mut FieldElement, enabled| {
                 element.binding.enabled = enabled;
 
                 Change::None
+            },
+        );
+
+        context.bind_as(
+            id,
+            "redacted",
+            redaction_prop(),
+            |element: &mut FieldElement, redacted| {
+                if element.redacted == redacted {
+                    return Change::None;
+                }
+
+                element.redacted = redacted;
+
+                Change::Paint
             },
         );
 
@@ -370,8 +391,14 @@ impl ViewNode for TextField {
         if !context.rebind::<FieldElement, bool>(
             id,
             "enabled",
-            Prop::from_environment(|environment| !environment.get::<DisabledKey>()),
+            Prop::from_environment(|environment| {
+                !environment.get::<DisabledKey>() && !environment.get::<RedactedKey>()
+            }),
         ) {
+            return false;
+        }
+
+        if !context.rebind::<FieldElement, Option<ShapeStyle>>(id, "redacted", redaction_prop()) {
             return false;
         }
 
@@ -426,6 +453,7 @@ struct FieldElement {
     state: Shared,
     runtime: Rc<FieldRuntime>,
     editor_slot: ViewSlot,
+    redacted: Option<ShapeStyle>,
 }
 
 impl FieldElement {
@@ -525,6 +553,14 @@ impl ElementKind for FieldElement {
     }
 
     fn paint(&mut self, layout: &mut Layout<'_>, id: ElementId, list: &mut DisplayList) {
+        if let Some(fill) = &self.redacted {
+            let frame = layout.frame_of(id);
+
+            paint_placeholder(frame, fill, control_placeholder_radius(frame), list);
+
+            return;
+        }
+
         if let Some(body) = Self::body(layout, id) {
             layout.paint(body, list);
         }
@@ -839,7 +875,7 @@ impl FieldHandler {
     fn enabled(&self) -> bool {
         let environment = self.runtime.environment.borrow().clone();
 
-        untrack(|| !environment.get::<DisabledKey>())
+        untrack(|| !environment.get::<DisabledKey>() && !environment.get::<RedactedKey>())
     }
 
     /// What follows from an edit or a move: the app is told of new text, and what is shown is made

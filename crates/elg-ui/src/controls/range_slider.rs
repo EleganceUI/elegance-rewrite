@@ -17,10 +17,11 @@ use crate::events::target::{EventBinding, HandlerRef};
 use crate::events::{EventHandler, EventResult, HoverDelay, KeyEvent, KeyKind, PointerEvent};
 use crate::graphics::paint::DisplayList;
 use crate::layout::Layout;
+use crate::styles::redacted::{RedactedKey, paint_placeholder, redaction_prop};
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_geometry::{Point, ProposedSize, Rect, Size};
-use elg_paint::Color;
+use elg_paint::{Color, ShapeStyle};
 use elg_reactive::{Binding, State, untrack};
 use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
@@ -332,7 +333,7 @@ impl Shared {
     fn enabled(&self) -> bool {
         let env = self.environment.borrow().clone();
 
-        untrack(|| !env.get::<DisabledKey>())
+        untrack(|| !env.get::<DisabledKey>() && !env.get::<RedactedKey>())
     }
 
     fn normalized(&self) -> (f32, f32) {
@@ -533,6 +534,7 @@ struct RangeSliderElement {
     focus: Option<(crate::events::focus::FocusManager, Ring)>,
     access: Option<AccessibilitySpec>,
     default_width: f32,
+    redacted: Option<ShapeStyle>,
 }
 
 impl ElementKind for RangeSliderElement {
@@ -677,6 +679,21 @@ impl ElementKind for RangeSliderElement {
     }
 
     fn paint(&mut self, layout: &mut Layout<'_>, id: ElementId, list: &mut DisplayList) {
+        if let Some(fill) = &self.redacted {
+            let frame = layout.frame_of(id);
+            let bar_h = (frame.height * 0.45).clamp(6.0, frame.height);
+            let y = frame.y + (frame.height - bar_h) * 0.5;
+
+            paint_placeholder(
+                Rect::new(frame.x, y, frame.width, bar_h),
+                fill,
+                bar_h * 0.5,
+                list,
+            );
+
+            return;
+        }
+
         let children = layout.children(id);
         let (track, fill, low_thumb, high_thumb) = match children.as_slice() {
             [t, f, lo, hi, ..] => (*t, *f, *lo, *hi),
@@ -794,15 +811,31 @@ impl ViewNode for RangeSliderNode {
             focus: focus.map(|f| (f, untrack(|| Ring::of(&environment)))),
             access: Some(access),
             default_width: 0.0,
+            redacted: None,
         });
 
         context.bind_as(
             id,
             "enabled",
-            Prop::from_environment(|env| !env.get::<DisabledKey>()),
+            Prop::from_environment(|env| !env.get::<DisabledKey>() && !env.get::<RedactedKey>()),
             |el: &mut RangeSliderElement, enabled| {
                 el.binding.enabled = enabled;
                 Change::None
+            },
+        );
+
+        context.bind_as(
+            id,
+            "redacted",
+            redaction_prop(),
+            |el: &mut RangeSliderElement, redacted| {
+                if el.redacted == redacted {
+                    return Change::None;
+                }
+
+                el.redacted = redacted;
+
+                Change::Paint
             },
         );
 
@@ -911,7 +944,12 @@ impl ViewNode for RangeSliderNode {
         let mut ok = context.rebind::<RangeSliderElement, bool>(
             id,
             "enabled",
-            Prop::from_environment(|env| !env.get::<DisabledKey>()),
+            Prop::from_environment(|env| !env.get::<DisabledKey>() && !env.get::<RedactedKey>()),
+        );
+        ok &= context.rebind::<RangeSliderElement, Option<ShapeStyle>>(
+            id,
+            "redacted",
+            redaction_prop(),
         );
         ok &= context.rebind::<RangeSliderElement, f32>(
             id,

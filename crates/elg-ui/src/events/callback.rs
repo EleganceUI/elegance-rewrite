@@ -39,6 +39,19 @@ pub(crate) fn action_of<A: 'static>(f: impl FnMut(A) + 'static) -> Rc<dyn Fn(A)>
     })
 }
 
+/// An action that hears two values, such as the previous and current values in `on_change`.
+pub(crate) fn action_pair<A: 'static, B: 'static>(
+    f: impl FnMut(A, B) + 'static,
+) -> Rc<dyn Fn(A, B)> {
+    let f = RefCell::new(f);
+
+    Rc::new(move |first: A, second: B| {
+        if let Ok(mut f) = f.try_borrow_mut() {
+            f(first, second);
+        }
+    })
+}
+
 /// An action that says whether it consumed an event, which a skipped call did not.
 pub(crate) fn filter<A: ?Sized + 'static>(
     f: impl FnMut(&A) -> bool + 'static,

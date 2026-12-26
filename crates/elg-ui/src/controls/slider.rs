@@ -18,10 +18,11 @@ use crate::events::{
 };
 use crate::graphics::paint::DisplayList;
 use crate::layout::Layout;
+use crate::styles::redacted::{RedactedKey, paint_placeholder, redaction_prop};
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
 use elg_geometry::{Point, ProposedSize, Rect, Size};
-use elg_paint::Color;
+use elg_paint::{Color, ShapeStyle};
 use elg_reactive::{Binding, State, untrack};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -325,6 +326,7 @@ impl ViewNode for SliderNode {
             access: None,
             fraction: 0.0,
             default_width: 0.0,
+            redacted: None,
         });
 
         self.bind(context, id, range, fraction);
@@ -392,8 +394,11 @@ impl ViewNode for SliderNode {
         ok &= context.rebind::<SliderElement, bool>(
             id,
             "enabled",
-            Prop::from_environment(|environment| !environment.get::<DisabledKey>()),
+            Prop::from_environment(|environment| {
+                !environment.get::<DisabledKey>() && !environment.get::<RedactedKey>()
+            }),
         );
+        ok &= context.rebind::<SliderElement, Option<ShapeStyle>>(id, "redacted", redaction_prop());
         ok &= context.rebind::<SliderElement, f32>(
             id,
             "default_width",
@@ -443,11 +448,28 @@ impl SliderNode {
         context.bind_as(
             id,
             "enabled",
-            Prop::from_environment(|environment| !environment.get::<DisabledKey>()),
+            Prop::from_environment(|environment| {
+                !environment.get::<DisabledKey>() && !environment.get::<RedactedKey>()
+            }),
             |element: &mut SliderElement, enabled| {
                 element.binding.enabled = enabled;
 
                 Change::None
+            },
+        );
+
+        context.bind_as(
+            id,
+            "redacted",
+            redaction_prop(),
+            |element: &mut SliderElement, redacted| {
+                if element.redacted == redacted {
+                    return Change::None;
+                }
+
+                element.redacted = redacted;
+
+                Change::Paint
             },
         );
 
@@ -505,6 +527,7 @@ struct SliderElement {
     /// Where the value is, from 0 to 1.
     fraction: f32,
     default_width: f32,
+    redacted: Option<ShapeStyle>,
 }
 
 impl SliderElement {
@@ -613,6 +636,21 @@ impl ElementKind for SliderElement {
     }
 
     fn paint(&mut self, layout: &mut Layout<'_>, id: ElementId, list: &mut DisplayList) {
+        if let Some(fill) = &self.redacted {
+            let frame = layout.frame_of(id);
+            let bar_h = (frame.height * 0.45).clamp(6.0, frame.height);
+            let y = frame.y + (frame.height - bar_h) * 0.5;
+
+            paint_placeholder(
+                Rect::new(frame.x, y, frame.width, bar_h),
+                fill,
+                bar_h * 0.5,
+                list,
+            );
+
+            return;
+        }
+
         for part in layout.children(id) {
             layout.paint(part, list);
         }
@@ -645,7 +683,7 @@ impl SliderState {
     fn enabled(&self) -> bool {
         let environment = self.shared.environment.borrow().clone();
 
-        untrack(|| !environment.get::<DisabledKey>())
+        untrack(|| !environment.get::<DisabledKey>() && !environment.get::<RedactedKey>())
     }
 
     /// Writes `value`, on a step and inside the range.

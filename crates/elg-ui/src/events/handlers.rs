@@ -1,5 +1,6 @@
 //! The handlers that views are given with modifiers, and the modifiers.
 
+use crate::controls::control::IntoBinding;
 use crate::environment::EnvironmentValues;
 use crate::environment::environment_ext::EnvironmentExt;
 use crate::environment::prop::{IntoProp, Prop};
@@ -148,6 +149,102 @@ impl EventHandler for HoverHandler {
 
         self.action = other.action.clone();
         self.delay = other.delay;
+
+        true
+    }
+}
+
+struct HoverBindingHandler {
+    binding: Binding<bool>,
+    hovered: bool,
+}
+
+impl Drop for HoverBindingHandler {
+    fn drop(&mut self) {
+        if self.hovered {
+            self.binding.set(false);
+        }
+    }
+}
+
+impl EventHandler for HoverBindingHandler {
+    fn hover(&mut self, inside: bool) -> EventResult {
+        self.hovered = inside;
+        self.binding.set(inside);
+
+        EventResult::NONE
+    }
+
+    fn as_any_handler(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn update_from(&mut self, other: &dyn EventHandler) -> bool {
+        let Some(other) = other
+            .as_any_handler()
+            .and_then(|other| other.downcast_ref::<Self>())
+        else {
+            return false;
+        };
+
+        self.binding = other.binding;
+
+        if self.hovered && self.binding.is_alive() && !untrack(|| self.binding.get()) {
+            self.binding.set(true);
+        }
+
+        true
+    }
+}
+
+struct HoverPositionHandler {
+    action: Rc<dyn Fn(Option<Point>)>,
+    last_position: Option<Point>,
+}
+
+impl EventHandler for HoverPositionHandler {
+    fn phase(&self) -> EventPhase {
+        EventPhase::Capture
+    }
+
+    fn hover_delay(&self) -> Option<HoverDelay> {
+        Some(HoverDelay::default())
+    }
+
+    fn pointer(&mut self, event: &PointerEvent, frame: Rect) -> EventResult {
+        if event.kind == PointerKind::Hover {
+            let local = relative(event.location, frame);
+
+            if self.last_position != Some(local) {
+                self.last_position = Some(local);
+                (self.action)(Some(local));
+            }
+        }
+
+        EventResult::NONE
+    }
+
+    fn hover(&mut self, inside: bool) -> EventResult {
+        if !inside && self.last_position.take().is_some() {
+            (self.action)(None);
+        }
+
+        EventResult::NONE
+    }
+
+    fn as_any_handler(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn update_from(&mut self, other: &dyn EventHandler) -> bool {
+        let Some(other) = other
+            .as_any_handler()
+            .and_then(|other| other.downcast_ref::<Self>())
+        else {
+            return false;
+        };
+
+        self.action = other.action.clone();
 
         true
     }
@@ -760,6 +857,31 @@ pub trait EventExt: IntoView + Sized {
     /// Tells `action` whether the pointer is over the view, after the hover delay.
     fn on_hover_change(self, action: impl FnMut(bool) + 'static) -> View {
         hovering(self, None, action)
+    }
+
+    /// Keeps `is_hovered` in step with whether the pointer is over the view, after the hover delay.
+    fn hovered(self, is_hovered: impl IntoBinding<bool>) -> View {
+        let binding = is_hovered.into_binding();
+
+        handled(self, move |_| {
+            handler_ref(HoverBindingHandler {
+                binding,
+                hovered: false,
+            })
+        })
+    }
+
+    /// Reports the pointer's local position while hovering over the view, and `None` when the
+    /// pointer exits, without consuming clicks, drags, or other pointer events.
+    fn on_hover_position(self, action: impl FnMut(Option<Point>) + 'static) -> View {
+        let action = callback::action_of(action);
+
+        handled(self, move |_| {
+            handler_ref(HoverPositionHandler {
+                action: action.clone(),
+                last_position: None,
+            })
+        })
     }
 
     /// Runs `action` as the pointer enters the view, without the hover delay.

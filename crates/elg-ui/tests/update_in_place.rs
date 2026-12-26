@@ -13,9 +13,9 @@ use elg_ui::{
     EnvironmentExt, EnvironmentKey, EnvironmentValues, EventExt, ForEach, HSplitView, HStack, If,
     ImplicitAnimationExt, IntoView, Layout, LayoutAnimationExt, LayoutChild, LayoutKey,
     LayoutValueExt, LazyVStack, LifecycleExt, Menu, MenuButton, MenuItem, NavigationStack,
-    PopoverExt, RunStyle, ScrollPosition, ScrollView, SizeObserverExt, StyledText, Text, TextRun,
-    TokenSet, TokensExt, TooltipExt, VStack, View, ViewExt, ViewModifier, ViewModifierExt,
-    build_accessibility_tree, canvas, when, window_layer,
+    PopoverExt, RedactedExt, RunStyle, ScrollPosition, ScrollView, SizeObserverExt, StyledText,
+    Text, TextRun, TokenSet, TokensExt, TooltipExt, VStack, View, ViewExt, ViewModifier,
+    ViewModifierExt, build_accessibility_tree, canvas, when, window_layer,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -820,5 +820,267 @@ fn menu_button_stays_open_and_updates_items_preserving_focus() {
         window.focus.focused(),
         highlighted_before,
         "highlighted menu item kept its focus across parent update"
+    );
+}
+
+#[test]
+fn on_change_updates_in_place_without_leaking_effects_or_refiring_initial() {
+    let version = State::new(0_u32);
+    let fired: Rc<RefCell<Vec<(u32, u32, u32)>>> = Rc::default();
+    let fired_in = fired.clone();
+
+    let mut window = updatable(version, move |v| {
+        let fired = fired_in.clone();
+
+        Text::new(format!("v{v}")).on_change_with(
+            v,
+            move |old, new| fired.borrow_mut().push((v, old, new)),
+            |options| options.initial(true),
+        )
+    });
+
+    let text_id = first_row(&window);
+    assert_eq!(*fired.borrow(), [(0, 0, 0)]);
+
+    version.set(1);
+    refresh(&mut window);
+
+    assert_eq!(first_row(&window), text_id, "element kept in place");
+    assert_eq!(*fired.borrow(), [(0, 0, 0), (1, 0, 1)]);
+
+    version.set(2);
+    refresh(&mut window);
+
+    assert_eq!(first_row(&window), text_id);
+    assert_eq!(*fired.borrow(), [(0, 0, 0), (1, 0, 1), (2, 1, 2)]);
+}
+
+#[test]
+fn task_and_task_id_update_in_place_without_leaking_or_spurious_restarts() {
+    let version = State::new(0_u32);
+    let task_key = State::new(1_u32);
+    let plain_starts = Rc::new(Cell::new(0_usize));
+    let plain_cancels = Rc::new(Cell::new(0_usize));
+    let keyed_events: Rc<RefCell<Vec<String>>> = Rc::default();
+
+    let ps = plain_starts.clone();
+    let pc = plain_cancels.clone();
+    let ke = keyed_events.clone();
+
+    let mut window = updatable(version, move |v| {
+        let ps = ps.clone();
+        let pc = pc.clone();
+        let ke = ke.clone();
+        let current_key = task_key.get();
+
+        Text::new(format!("row-{v}"))
+            .task(move |task| {
+                ps.set(ps.get() + 1);
+                let pc = pc.clone();
+                task.on_cancel(move || pc.set(pc.get() + 1));
+            })
+            .task_id(current_key, move |task| {
+                ke.borrow_mut().push(format!("start:{current_key}:v{v}"));
+                let ke_cancel = ke.clone();
+                task.on_cancel(move || {
+                    ke_cancel
+                        .borrow_mut()
+                        .push(format!("cancel:{current_key}:v{v}"))
+                });
+            })
+    });
+
+    let row_id = first_row(&window);
+    elg_reactive::run_lifecycle_actions();
+
+    assert_eq!(plain_starts.get(), 1);
+    assert_eq!(plain_cancels.get(), 0);
+    assert_eq!(*keyed_events.borrow(), ["start:1:v0"]);
+
+    // Parent update with same task_id keeps both tasks running without restart.
+    version.set(1);
+    refresh(&mut window);
+
+    assert_eq!(first_row(&window), row_id, "row kept in place");
+    assert_eq!(plain_starts.get(), 1);
+    assert_eq!(plain_cancels.get(), 0);
+    assert_eq!(*keyed_events.borrow(), ["start:1:v0"]);
+
+    // Parent update with new task_id cancels old keyed task and starts new one, leaving `.task` alive.
+    task_key.set(2);
+    version.set(2);
+    refresh(&mut window);
+
+    assert_eq!(first_row(&window), row_id);
+    assert_eq!(plain_starts.get(), 1);
+    assert_eq!(plain_cancels.get(), 0);
+    assert_eq!(
+        *keyed_events.borrow(),
+        ["start:1:v0", "cancel:1:v0", "start:2:v2"]
+    );
+
+    // Dropping the window cancels both tasks cleanly.
+    drop(window);
+    assert_eq!(plain_cancels.get(), 1);
+    assert_eq!(
+        *keyed_events.borrow(),
+        ["start:1:v0", "cancel:1:v0", "start:2:v2", "cancel:2:v2"]
+    );
+}
+
+#[test]
+fn id_modifier_updates_in_place_for_same_key_and_remounts_for_new_key() {
+    struct HeldState {
+        label: String,
+        probe: Rc<RefCell<Option<State<i32>>>>,
+    }
+
+    impl Component for HeldState {
+        fn body(&self) -> impl IntoView {
+            let count = State::new(0_i32);
+            *self.probe.borrow_mut() = Some(count);
+
+            Text::new(self.label.clone())
+        }
+    }
+
+    let version = State::new(0_u32);
+    let key = State::new(10_u32);
+    let probe: Rc<RefCell<Option<State<i32>>>> = Rc::default();
+    let probe_in = probe.clone();
+
+    let mut window = updatable(version, move |v| {
+        HeldState {
+            label: format!("label-{v}"),
+            probe: probe_in.clone(),
+        }
+        .id(key.get())
+    });
+
+    let holder_id = first_row(&window);
+    let first_state = probe.borrow().unwrap();
+    first_state.set(7);
+
+    // Update parent with same key: keeps state and updates label in place.
+    version.set(1);
+    refresh(&mut window);
+
+    assert_eq!(first_row(&window), holder_id);
+    assert_eq!(probe.borrow().unwrap().get(), 7);
+    assert_eq!(labels(&window), ["label-1"]);
+
+    // Update parent with a different key: tears down old scope and mounts fresh state.
+    key.set(20);
+    version.set(2);
+    refresh(&mut window);
+
+    assert_eq!(first_row(&window), holder_id);
+    assert!(!first_state.is_alive());
+    assert_eq!(probe.borrow().unwrap().get(), 0);
+    assert_eq!(labels(&window), ["label-2"]);
+}
+
+#[test]
+fn hovered_and_on_hover_position_update_in_place_preserving_live_hover() {
+    type PositionLog = Rc<RefCell<Vec<(u32, Option<Point>)>>>;
+
+    let version = State::new(0_u32);
+    let hover_a = State::new(false);
+    let hover_b = State::new(false);
+    let positions: PositionLog = Rc::default();
+    let positions_in = positions.clone();
+
+    let mut window = updatable(version, move |v| {
+        let positions = positions_in.clone();
+        let target = if v == 0 { hover_a } else { hover_b };
+
+        square()
+            .frame(60.0, 60.0)
+            .hovered(target)
+            .on_hover_position(move |pos| positions.borrow_mut().push((v, pos)))
+    });
+
+    let outer_id = first_row(&window);
+
+    window.move_to(15.0, 20.0);
+    assert!(hover_a.get());
+    assert!(!hover_b.get());
+    assert_eq!(*positions.borrow(), [(0, Some(Point::new(15.0, 20.0)))]);
+
+    // Swap bindings and callbacks while pointer remains over the view.
+    version.set(1);
+    refresh(&mut window);
+
+    assert_eq!(first_row(&window), outer_id, "EventElement kept in place");
+    assert!(hover_b.get(), "new binding synced with live hover state");
+
+    window.move_to(25.0, 30.0);
+    assert_eq!(
+        *positions.borrow(),
+        [
+            (0, Some(Point::new(15.0, 20.0))),
+            (1, Some(Point::new(25.0, 30.0)))
+        ]
+    );
+
+    window.move_to(180.0, 180.0);
+    assert!(!hover_b.get());
+    assert_eq!(
+        *positions.borrow(),
+        [
+            (0, Some(Point::new(15.0, 20.0))),
+            (1, Some(Point::new(25.0, 30.0))),
+            (1, None)
+        ]
+    );
+}
+
+#[test]
+fn redacted_and_redaction_style_update_in_place_keeping_element_ids() {
+    let version = State::new(0_u32);
+    let mut window = updatable(version, |v| {
+        Text::new("Hello")
+            .redacted(v == 1)
+            .redaction_style(if v == 1 { red() } else { blue() })
+    });
+
+    let text_id = first_row(&window);
+
+    let list0 = window.tree.paint(window.root, 1.0);
+    assert!(
+        list0
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Glyphs(_)))
+    );
+
+    version.set(1);
+    refresh(&mut window);
+
+    assert_eq!(first_row(&window), text_id, "TextElement kept in place");
+    let list1 = window.tree.paint(window.root, 1.0);
+    assert!(
+        !list1
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Glyphs(_)))
+    );
+    assert!(
+        list1
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Rect(rect) if rect.fill == ShapeStyle::Color(red())))
+    );
+
+    version.set(2);
+    refresh(&mut window);
+
+    assert_eq!(first_row(&window), text_id);
+    let list2 = window.tree.paint(window.root, 1.0);
+    assert!(
+        list2
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Glyphs(_)))
     );
 }

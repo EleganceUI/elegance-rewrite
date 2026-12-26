@@ -14,6 +14,7 @@ use crate::environment::prop::{IntoProp, Prop};
 use crate::graphics::paint::DisplayList;
 use crate::graphics::shapes::stroke_command;
 use crate::layout::Layout;
+use crate::styles::redacted::{paint_placeholder, redaction_prop};
 use crate::styles::theme::{ThemeColor, TintKey};
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{IntoView, LowerContext, View, ViewNode};
@@ -272,6 +273,7 @@ impl ViewNode for Indicator {
             shown: Animated::new(0.0),
             track: Color::CLEAR,
             fill: Color::CLEAR,
+            redacted: None,
         });
 
         context.bind_as(
@@ -358,6 +360,21 @@ impl ViewNode for Indicator {
             Change::Paint
         });
 
+        context.bind_as(
+            id,
+            "redacted",
+            redaction_prop(),
+            |element: &mut IndicatorElement, redacted| {
+                if element.redacted == redacted {
+                    return Change::None;
+                }
+
+                element.redacted = redacted;
+
+                Change::Paint
+            },
+        );
+
         id
     }
 
@@ -406,6 +423,11 @@ impl ViewNode for Indicator {
             context.rebind::<IndicatorElement, Option<f32>>(id, "fraction", self.fraction.clone());
         ok &= context.rebind::<IndicatorElement, Color>(id, "track", self.track.clone());
         ok &= context.rebind::<IndicatorElement, Color>(id, "fill", fill);
+        ok &= context.rebind::<IndicatorElement, Option<ShapeStyle>>(
+            id,
+            "redacted",
+            redaction_prop(),
+        );
 
         ok
     }
@@ -421,6 +443,7 @@ struct IndicatorElement {
     shown: Animated<f32>,
     track: Color,
     fill: Color,
+    redacted: Option<ShapeStyle>,
 }
 
 impl IndicatorElement {
@@ -474,6 +497,12 @@ impl ElementKind for IndicatorElement {
 
     fn paint(&mut self, layout: &mut Layout<'_>, id: ElementId, list: &mut DisplayList) {
         let frame = layout.frame_of(id);
+
+        if let Some(fill) = &self.redacted {
+            paint_placeholder(frame, fill, frame.width.min(frame.height) * 0.5, list);
+
+            return;
+        }
 
         // Busy: another frame is needed after each one.
         list.animating |= self.fraction.is_none() || self.shown.animating();

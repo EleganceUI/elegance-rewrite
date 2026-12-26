@@ -2,7 +2,9 @@
 
 pub(crate) mod branch;
 pub(crate) mod foreach;
+pub(crate) mod identity;
 pub(crate) mod lifecycle;
+pub(crate) mod task;
 pub(crate) mod transition;
 pub(crate) mod update;
 pub(crate) mod view_modifier;

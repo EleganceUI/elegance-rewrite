@@ -218,6 +218,7 @@ pub use stacks::grid::{GridItem, GridKind, GridTrack, grid_tracks_length, resolv
 pub use stacks::grid_view::{Grid, GridCell, GridExt, GridRow, HGrid, VGrid};
 pub use stacks::lazy::{LazyHStack, LazyVStack, StackSeparators};
 pub use stacks::{HStack, HStackLayout, Spacer, VStack, VStackLayout, ZStack, ZStackLayout};
+pub use styles::redacted::{RedactedExt, RedactedKey, RedactionStyleKey};
 pub use styles::theme::{
     BlurTokens, ColorScheme, ColorSchemeKey, ForegroundKey, Theme, ThemeBlur, ThemeColor,
     ThemeColors, ThemeKey, TintExt, TintKey,
@@ -248,7 +249,8 @@ pub use tree::frame::{Frame, build_frame};
 pub use tree::{Change, DispatchGuard, ElementId, ElementKind, Tree, TreeRef, WeakTreeRef};
 pub use view::branch::If;
 pub use view::foreach::{ForEach, IntoItemKey, ItemKey};
-pub use view::lifecycle::LifecycleExt;
+pub use view::lifecycle::{LifecycleExt, ObservedValue, OnChangeOptions};
+pub use view::task::{BackgroundFuture, TaskContext, TaskHandle, TaskToken};
 pub use view::transition::{
     AnimationValue, ImplicitAnimationExt, LayoutAnimationExt, TransitionExt, Watch,
 };

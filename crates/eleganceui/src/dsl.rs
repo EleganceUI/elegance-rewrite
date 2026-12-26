@@ -43,6 +43,14 @@ impl<F: Fn() -> String + 'static> IntoProp<String> for Interpolated<F> {
     }
 }
 
+impl<F: Fn() -> String + 'static> elg_ui::ObservedValue for Interpolated<F> {
+    type Value = String;
+
+    fn into_observed_prop(self) -> Prop<String> {
+        Prop::from_fn(self.0)
+    }
+}
+
 impl<F: Fn() -> String + 'static> IntoLabel for Interpolated<F> {
     fn into_label(self) -> View {
         Text::new(self).into_view()

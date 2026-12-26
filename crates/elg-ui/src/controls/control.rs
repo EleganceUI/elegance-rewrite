@@ -13,13 +13,16 @@ use crate::events::{
 };
 use crate::graphics::paint::{DisplayList, corners_of};
 use crate::layout::Layout;
+use crate::styles::redacted::{
+    RedactedKey, control_placeholder_radius, paint_placeholder, redaction_prop,
+};
 use crate::styles::theme::{ColorSchemeKey, ThemeColor};
 use crate::styles::tokens::TokensKey;
 use crate::tree::{Change, ElementId, ElementKind};
 use crate::view::{LowerContext, View};
 use elg_animation::Animation;
 use elg_geometry::{Point, ProposedSize, Rect, Size};
-use elg_paint::{Color, Shadow};
+use elg_paint::{Color, Shadow, ShapeStyle};
 use elg_platform::{Key, PointerButton};
 use elg_reactive::{Binding, Computed, State, untrack};
 use std::cell::{Cell, RefCell};
@@ -43,7 +46,9 @@ impl ControlState {
             pressed: State::new(false),
             hovered: State::new(false),
             focused: State::new(false),
-            enabled: Rc::new(move || !environment.get::<DisabledKey>()),
+            enabled: Rc::new(move || {
+                !environment.get::<DisabledKey>() && !environment.get::<RedactedKey>()
+            }),
         }
     }
 }
@@ -85,7 +90,7 @@ impl ControlHandler {
     fn enabled(&self) -> bool {
         let env = self.runtime.borrow().environment.clone();
 
-        untrack(|| !env.get::<DisabledKey>())
+        untrack(|| !env.get::<DisabledKey>() && !env.get::<RedactedKey>())
     }
 
     fn run_action(&self) {
@@ -237,6 +242,7 @@ pub(crate) struct ControlElement {
     runtime: Rc<RefCell<ControlRuntime>>,
     binding: EventBinding,
     focus: Option<(crate::events::focus::FocusManager, Ring)>,
+    redacted: Option<ShapeStyle>,
 }
 
 impl ControlElement {
@@ -308,6 +314,14 @@ impl ElementKind for ControlElement {
     }
 
     fn paint(&mut self, layout: &mut Layout<'_>, id: ElementId, list: &mut DisplayList) {
+        if let Some(fill) = &self.redacted {
+            let frame = layout.frame_of(id);
+
+            paint_placeholder(frame, fill, control_placeholder_radius(frame), list);
+
+            return;
+        }
+
         let from = list.commands.len();
 
         if let Some(body) = Self::body(layout, id) {
@@ -386,6 +400,7 @@ pub(crate) fn lower_control_with(
             environment: environment.clone(),
         },
         focus: focus.map(|focus| (focus, untrack(|| Ring::of(&environment)))),
+        redacted: None,
     });
 
     slot.set(Some(id));
@@ -393,11 +408,28 @@ pub(crate) fn lower_control_with(
     context.bind_as(
         id,
         "enabled",
-        Prop::from_environment(|environment| !environment.get::<DisabledKey>()),
+        Prop::from_environment(|environment| {
+            !environment.get::<DisabledKey>() && !environment.get::<RedactedKey>()
+        }),
         |element: &mut ControlElement, enabled| {
             element.binding.enabled = enabled;
 
             Change::None
+        },
+    );
+
+    context.bind_as(
+        id,
+        "redacted",
+        redaction_prop(),
+        |element: &mut ControlElement, redacted| {
+            if element.redacted == redacted {
+                return Change::None;
+            }
+
+            element.redacted = redacted;
+
+            Change::Paint
         },
     );
 
@@ -471,8 +503,11 @@ pub(crate) fn update_control(
     let mut ok = context.rebind::<ControlElement, bool>(
         id,
         "enabled",
-        Prop::from_environment(|environment| !environment.get::<DisabledKey>()),
+        Prop::from_environment(|environment| {
+            !environment.get::<DisabledKey>() && !environment.get::<RedactedKey>()
+        }),
     );
+    ok &= context.rebind::<ControlElement, Option<ShapeStyle>>(id, "redacted", redaction_prop());
     ok &= context.rebind::<ControlElement, Ring>(id, "ring", Ring::prop());
 
     ok
