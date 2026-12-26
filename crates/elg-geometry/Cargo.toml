@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+eleganceui-macros.workspace = true
 elg-core.workspace = true
 
 [lints]
